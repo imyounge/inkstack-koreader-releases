@@ -1,0 +1,280 @@
+--[[--
+Kavita Books 本地阅读统计（settings/kavitabooks_stats.lua）
+- 只记录通过本插件打开的 Kavita 书籍的阅读时长与读完记录
+- 数据只保存在本机，不上传服务器；文件里不保存 API Key / 下载地址 / 封面地址
+--]]--
+
+local DataStorage = require("datastorage")
+local LuaSettings = require("luasettings")
+local logger = require("logger")
+local i18n = require("kbi18n")
+local _ = i18n._
+local T = i18n.T
+
+local kbstats = {}
+
+local store
+local function get()
+    if not store then
+        store = LuaSettings:open(DataStorage:getSettingsDir() .. "/kavitabooks_stats.lua")
+    end
+    return store
+end
+
+local function date_key(ts)
+    return os.date("%Y-%m-%d", ts or os.time())
+end
+
+local function clamp(n, lo, hi, default)
+    n = tonumber(n)
+    if not n then return default end
+    if n < lo then return lo end
+    if n > hi then return hi end
+    return math.floor(n)
+end
+
+-- 空闲上限：超过 5 分钟没有翻页的时间不计入阅读时长，避免开着书睡着把时间算爆
+local IDLE_CAP = 300
+local current = nil
+
+-- 阅读目标均为可选：未设置返回 nil，不展示目标进度；传入 nil/0 可清除目标
+function kbstats.getDailyGoalMinutes()
+    local v = tonumber(get():readSetting("daily_goal_minutes"))
+    if not v or v < 1 or v > 600 or v ~= math.floor(v) then return nil end
+    return v
+end
+
+function kbstats.setDailyGoalMinutes(min)
+    min = tonumber(min)
+    if not min or min <= 0 then
+        get():delSetting("daily_goal_minutes")
+    else
+        get():saveSetting("daily_goal_minutes", clamp(min, 1, 600, 15))
+    end
+    get():flush()
+end
+
+function kbstats.getYearlyGoalBooks()
+    local v = tonumber(get():readSetting("yearly_goal_books"))
+    if not v or v < 1 or v > 999 or v ~= math.floor(v) then return nil end
+    return v
+end
+
+function kbstats.setYearlyGoalBooks(n)
+    n = tonumber(n)
+    if not n or n <= 0 then
+        get():delSetting("yearly_goal_books")
+    else
+        get():saveSetting("yearly_goal_books", clamp(n, 1, 999, 12))
+    end
+    get():flush()
+end
+
+local function read_days()
+    local days = get():readSetting("days")
+    if type(days) ~= "table" then days = {} end
+    return days
+end
+
+local function add_seconds_to_day(day, delta)
+    if not day or not delta or delta <= 0 then return end
+    local days = read_days()
+    days[day] = (tonumber(days[day]) or 0) + math.floor(delta)
+    get():saveSetting("days", days)
+end
+
+function kbstats.startReading(file, info)
+    if current then kbstats.stopReading(current.file) end
+    if not file or file == "" then return end
+    info = info or {}
+    current = {
+        file = file,
+        last_ts = os.time(),
+        series = type(info.series) == "string" and info.series or "",
+        series_id = (type(info.series_id) == "string" or type(info.series_id) == "number")
+            and tostring(info.series_id) or nil,
+        title = type(info.title) == "string" and info.title or "",
+    }
+end
+
+-- 翻页等阅读活动时调用：把上一段活动时间计入当天
+function kbstats.touchReading()
+    if not current then return end
+    local now = os.time()
+    local dt = now - (current.last_ts or now)
+    if dt <= 0 then return end
+    if dt > IDLE_CAP then dt = IDLE_CAP end
+    add_seconds_to_day(date_key(current.last_ts or now), dt)
+    current.last_ts = now
+end
+
+function kbstats.stopReading(file)
+    if not current then return end
+    if file and current.file and file ~= current.file then return end
+    kbstats.touchReading()
+    current = nil
+    get():flush()
+end
+
+-- isCurrent 用于判断当前正在读的是否为本书（可选）
+function kbstats.isReading(file)
+    return current ~= nil and (not file or current.file == file)
+end
+
+-- 记录一本书读完（按文件路径去重，不重复计数）
+function kbstats.recordFinished(file, info)
+    if not file or file == "" then return false end
+    info = info or {}
+    local books = get():readSetting("books")
+    if type(books) ~= "table" then books = {} end
+    local now = os.time()
+    local title = info.title
+    if (not title or title == "") and current and current.file == file then
+        title = current.title
+    end
+    if not title or title == "" then
+        title = info.filename or _("未命名")
+    end
+    local series = info.series
+    if (not series or series == "") and current and current.file == file then
+        series = current.series
+    end
+    local series_id = info.series_id
+    if (not series_id or series_id == "") and current and current.file == file then
+        series_id = current.series_id
+    end
+    local entry = {
+        path = tostring(file):sub(1, 1024),
+        title = tostring(title):sub(1, 512),
+        series = series and tostring(series):sub(1, 512) or "",
+        series_id = series_id and tostring(series_id):sub(1, 64) or "",
+        finished_at = now,
+    }
+    for i, b in ipairs(books) do
+        if b and b.path == entry.path then
+            -- 同一年重复读完不重复计数；跨年重读更新完成日期，计入新的一年
+            local old_year = os.date("%Y", tonumber(b.finished_at) or 0)
+            local new_year = os.date("%Y", now)
+            if old_year == new_year then
+                entry.finished_at = tonumber(b.finished_at) or now
+            end
+            books[i] = entry
+            get():saveSetting("books", books)
+            get():flush()
+            return true
+        end
+    end
+    books[#books + 1] = entry
+    -- 只保留最近 500 本，避免设置文件无限增长
+    while #books > 500 do table.remove(books, 1) end
+    get():saveSetting("books", books)
+    get():flush()
+    return true
+end
+
+function kbstats.getBooksThisYear(year)
+    year = tostring(year or os.date("%Y"))
+    local books = get():readSetting("books")
+    local out = {}
+    if type(books) ~= "table" then return out end
+    for _, b in ipairs(books) do
+        if type(b) == "table" and os.date("%Y", tonumber(b.finished_at) or 0) == year then
+            out[#out + 1] = b
+        end
+    end
+    table.sort(out, function(a, b)
+        return (tonumber(a.finished_at) or 0) > (tonumber(b.finished_at) or 0)
+    end)
+    return out
+end
+
+function kbstats.clearAll()
+    get():saveSetting("days", {})
+    get():saveSetting("books", {})
+    get():flush()
+    current = nil
+end
+
+function kbstats.summary(now)
+    now = now or os.time()
+    local days = read_days()
+    local today_key = date_key(now)
+    local today_seconds = tonumber(days[today_key]) or 0
+    local daily_goal_minutes = kbstats.getDailyGoalMinutes()
+    local daily_goal_seconds = daily_goal_minutes and (daily_goal_minutes * 60) or nil
+
+    -- 本周（周日开始，与图 2 的周日..周六一致）
+    local t = os.date("*t", now)
+    local today_noon = os.time{ year = t.year, month = t.month, day = t.day, hour = 12 }
+    local sunday_noon = today_noon - (t.wday - 1) * 86400
+    local labels = { _("日"), _("一"), _("二"), _("三"), _("四"), _("五"), _("六") }
+    local week = {}
+    local week_active = 0
+    for i = 0, 6 do
+        local d = os.date("*t", sunday_noon + i * 86400)
+        local key = string.format("%04d-%02d-%02d", d.year, d.month, d.day)
+        local sec = tonumber(days[key]) or 0
+        if sec > 0 then week_active = week_active + 1 end
+        week[#week + 1] = {
+            date = key,
+            label = labels[i + 1] or "",
+            seconds = sec,
+            is_today = key == today_key,
+            done = sec > 0,
+        }
+    end
+
+    -- 连续阅读天数：今天有阅读从今天往前数，否则从昨天往前数
+    local streak = 0
+    local cursor = today_noon
+    if today_seconds <= 0 then cursor = cursor - 86400 end
+    for _ = 1, 3650 do
+        local key = date_key(cursor)
+        if (tonumber(days[key]) or 0) > 0 then
+            streak = streak + 1
+            cursor = cursor - 86400
+        else
+            break
+        end
+    end
+
+    local year_books = kbstats.getBooksThisYear(os.date("%Y", now))
+    local pct = nil
+    if daily_goal_seconds and daily_goal_seconds > 0 then
+        pct = math.floor(today_seconds / daily_goal_seconds * 100)
+        if pct > 100 then pct = 100 end
+    end
+
+    return {
+        today_seconds = today_seconds,
+        daily_goal_minutes = daily_goal_minutes,
+        daily_goal_seconds = daily_goal_seconds,
+        today_pct = pct,
+        week = week,
+        week_active = week_active,
+        streak = streak,
+        year = os.date("%Y", now),
+        year_books = year_books,
+        year_count = #year_books,
+        yearly_goal = kbstats.getYearlyGoalBooks(),
+    }
+end
+
+function kbstats.formatMinutes(seconds)
+    seconds = tonumber(seconds) or 0
+    if seconds <= 0 then return _("0 分钟") end
+    local mins = math.floor(seconds / 60)
+    if mins < 1 then return _("不足 1 分钟") end
+    if mins < 60 then return T(_("%1 分钟"), mins) end
+    local h = math.floor(mins / 60)
+    local m = mins % 60
+    if m == 0 then return T(_("%1 小时"), h) end
+    return T(_("%1 小时 %2 分钟"), h, m)
+end
+
+function kbstats.flush()
+    if store then store:flush() end
+end
+
+logger.info("KavitaBooks: stats module loaded")
+return kbstats
