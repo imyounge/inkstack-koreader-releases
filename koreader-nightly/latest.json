@@ -3,14 +3,14 @@
   "app": "KavitaBooks",
   "name": "Kavita Books (KOReader)",
   "version": "0.1.5",
-  "version_code": 506967,
+  "version_code": 507554,
   "version_name": "0.1.5-nightly.20261219",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-19T01:27:58+00:00",
-  "notes": "Nightly build 0.1.5-nightly.20261219 (version_code 506967) · main@0dba9f2\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
+  "published_at": "2026-12-19T11:15:27+00:00",
+  "notes": "Nightly build 0.1.5-nightly.20261219 (version_code 507554) · main@97e841e\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
   "files_base": "files/0.1.5-nightly.20261219",
-  "total_size": 766627,
+  "total_size": 766229,
   "files": [
     {
       "path": "_meta.lua",
@@ -24,13 +24,13 @@
     },
     {
       "path": "kbclient.lua",
-      "size": 8435,
-      "sha256": "e1e00630343c72f3c442ff907293b0f35d5e06d02411f5ef2cf029b33ff10072"
+      "size": 8467,
+      "sha256": "718bd7d4f2328812ff69450e51f1fb0f141c6b668318c058e1a6aaae956bb1b5"
     },
     {
       "path": "kbcloud.lua",
-      "size": 13264,
-      "sha256": "59af442c4696d9ae35319a49aaae3ecc0107abf9ef257c2395b3f68c400ed149"
+      "size": 13267,
+      "sha256": "318d1e4ae46ce9fdc711e210d62a5af7eac8c36f6434a36b7b9578a8590e204a"
     },
     {
       "path": "kbcookie.lua",
@@ -54,8 +54,8 @@
     },
     {
       "path": "kbgrid.lua",
-      "size": 89510,
-      "sha256": "b0b61902d537a00771c69d6ba9b3e105f7b0a4d11e63e940a564c5a2b0b9e751"
+      "size": 88993,
+      "sha256": "2ecb4c5a44ab952cdbc6986b753646d902ef0be5144d0cd1ea5f0742663dab03"
     },
     {
       "path": "kbi18n.lua",
@@ -64,8 +64,8 @@
     },
     {
       "path": "kblocale.lua",
-      "size": 51711,
-      "sha256": "70cf6dedfcdf77573c69f5bfedc53ae2c85e76de6dc1f399c493dc90011f0a59"
+      "size": 51744,
+      "sha256": "a6e0eea425fbe2181b1ed9795d2209700a14dabfb163e566a2440d4cb53cefb7"
     },
     {
       "path": "kboffline.lua",
@@ -79,8 +79,8 @@
     },
     {
       "path": "kbpages.lua",
-      "size": 280416,
-      "sha256": "c1d062801e1f674b511606563f1fa0fe65d17fcf5bc857333441a4619b31653f"
+      "size": 280464,
+      "sha256": "d1b5f5ee6ef4148b3481ddf98bde3d5641dd05ad206b21d9516cc17aa3913546"
     },
     {
       "path": "kbparser.lua",
@@ -119,8 +119,8 @@
     },
     {
       "path": "main.lua",
-      "size": 69505,
-      "sha256": "a0120f5b0dfc97ecf1fc63a86097e92852bf22a69f8cd37ce6f9f6c6edb75f2e"
+      "size": 69508,
+      "sha256": "198e651843b89d67f2ca8f3595c89fdd3d1ffd4120cdbd3ca555ec7e039380c3"
     },
     {
       "path": "icons/cloud.svg",
@@ -139,6 +139,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 194293,
-  "zip_sha256": "8aad282759ff3ffbea3bd7cd4d9c8a10da551786bb98e54a159e49a1e49c9247"
+  "zip_size": 194238,
+  "zip_sha256": "b85ef86df2d15d45b824f1b3b6be596852b856e5af9bff64fecf935950fcd1e0"
 }

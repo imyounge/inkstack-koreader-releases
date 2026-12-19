@@ -111,8 +111,8 @@ function KBClient.sanitizeUrl(raw)
         end
     end
     local path = parsed.path or ""
-    -- 掩码 Kavita OPDS 路径段中的 API Key
-    path = path:gsub("^(/api/opds/)[^/]+", "%1<API_KEY>")
+    -- 掩码 Kavita OPDS 路径段中的 API Key（支持反代子路径部署）
+    path = path:gsub("(/api/opds/)[^/]+", "%1<API_KEY>")
     -- 兜底：路径片段里若残留 apiKey= 形式，整段掩码
     path = path:gsub("([?&]apiKey=)[^&]*", "%1<API_KEY>")
     local out = scheme .. "://" .. host .. path

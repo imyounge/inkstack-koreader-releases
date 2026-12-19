@@ -198,7 +198,7 @@ local function enterCloudImport(plugin)
     if not guardOnlineAction("cloud_import") then return end
     if not kbsettings.isCloudSyncConfigured() then
         UIManager:show(InfoMessage:new{
-            text = _("尚未配置云同步目录：请在设置 → 云同步目录 / 云端导入 中填写 WebDAV 根地址，或开启「复用 WebDAV 书源」。"),
+            text = _("尚未配置云同步目录：请在设置 → 云同步书籍 / 云同步目录 中填写 WebDAV 根地址，或开启「复用 WebDAV 书源」。"),
             timeout = 4,
         })
         return
@@ -2058,6 +2058,11 @@ function kbpages.showLibraryPicker(plugin, current_id, libraries, on_select)
             add_choice(text, function() on_select(lib) end)
         end
     end
+    if kbsettings.isCloudSyncConfigured() then
+        add_choice(_("云同步书籍"), function()
+            enterCloudImport(plugin)
+        end)
+    end
     if #ordered >= 2 then
         add_choice(_("管理资料库顺序…"), function()
             kbpages.showLibraryOrderDialog(plugin, libraries, function()
@@ -3213,7 +3218,7 @@ function kbpages.showGenericHomeMenu(plugin, grid)
             },
             {
                 {
-                    text = _("云端导入…"),
+                    text = _("云同步书籍…"),
                     callback = function()
                         UIManager:close(dialog)
                         enterCloudImport(plugin)
@@ -3433,10 +3438,6 @@ showGenericHome = function(plugin, opts)
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
                 reopen_home()
-            end,
-            cloud_text = _("云端导入"),
-            cloud_cb = function()
-                enterCloudImport(plugin)
             end,
             meta_text_cb = function(e)
                 if e.kind == "local_read" then return _("本机阅读") end
@@ -3891,6 +3892,15 @@ function kbpages.showWebdavHomeMenu(plugin, grid)
             },
             {
                 {
+                    text = _("云同步书籍…"),
+                    callback = function()
+                        UIManager:close(dialog)
+                        enterCloudImport(plugin)
+                    end,
+                },
+            },
+            {
+                {
                     text = _("阅读统计与目标…"),
                     callback = function()
                         UIManager:close(dialog)
@@ -4016,10 +4026,6 @@ showWebdavHome = function(plugin, opts)
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
                 reopen_home()
-            end,
-            cloud_text = _("云端导入"),
-            cloud_cb = function()
-                enterCloudImport(plugin)
             end,
             meta_text_cb = function(e)
                 if e.kind == "local_read" then return _("本机阅读") end
@@ -4179,7 +4185,7 @@ local function show_cloud_summary(entry)
         lines[#lines + 1] = _("说明：") .. _("元数据缺失，信息以云端文件名为准")
     end
     UIManager:show(TextViewer:new{
-        title = _("云端导入"),
+        title = _("云同步书籍"),
         text = table.concat(lines, "\n"),
         width = Screen:getWidth(),
         height = Screen:getHeight(),
@@ -4192,18 +4198,18 @@ showCloudImport = function(plugin, opts)
     opts = opts or {}
     NetworkMgr:runWhenConnected(function()
         if not kbsettings.isCloudSyncConfigured() then
-            show_error(_("请先在设置中配置云同步目录 / 云端导入 WebDAV 根 URL"))
+            show_error(_("请先在设置中配置云同步目录 WebDAV 根 URL"))
             return
         end
-        local busy = show_busy(_("正在读取云端导入目录…"))
+        local busy = show_busy(_("正在读取云同步书籍…"))
         local items, err, code = kbcloud.listRemoteBooks()
         close_busy(busy)
         if not items then
-            local msg = err or _("无法读取云端导入目录")
+            local msg = err or _("无法读取云同步书籍目录")
             if code == 401 or code == 403 then
                 msg = _("认证失败：请检查 WebDAV 用户名或密码")
             end
-            show_error(msg, _("云端导入失败"))
+            show_error(msg, _("云同步书籍加载失败"))
             return
         end
         local local_map = kbcloud.scanLocalHashes(false)
@@ -4236,7 +4242,7 @@ showCloudImport = function(plugin, opts)
         end
         if #entries == 0 then
             UIManager:show(InfoMessage:new{
-                text = _("云端还没有导入的书（先把书导入 Android 端并开启云同步）"),
+                text = _("云同步书籍里还没有书（先在 Android / Apple 端导入并开启云同步）"),
                 timeout = 4,
             })
             return
@@ -4250,7 +4256,7 @@ showCloudImport = function(plugin, opts)
             showCloudImport(plugin, { initial_scroll = opts.initial_scroll })
         end
         grid = KbGrid:new{
-            title = _("云端导入"),
+            title = _("云同步书籍"),
             subtitle = T(_("云端 · %1 本"), #entries),
             item_table = entries,
             view_mode = kbsettings.getViewMode(),
@@ -4379,10 +4385,6 @@ function kbpages.showHome(plugin, opts)
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
                 reopen()
-            end,
-            cloud_text = _("云端导入"),
-            cloud_cb = function()
-                enterCloudImport(plugin)
             end,
             meta_text_cb = function(e)
                 if e and e.kind == "series" then
@@ -4834,7 +4836,7 @@ function kbpages.showHomeMenu(plugin, grid)
             },
             {
                 {
-                    text = _("云端导入…"),
+                    text = _("云同步书籍…"),
                     callback = function()
                         UIManager:close(dialog)
                         enterCloudImport(plugin)

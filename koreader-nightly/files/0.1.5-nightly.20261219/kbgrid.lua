@@ -734,17 +734,6 @@ local function build_kavita_toolbar(width, opts)
     end
     local function build_row(compact, filter_text)
         local left, right = {}, {}
-        if opts.cloud_cb and opts.cloud_text then
-            local cloud_chip = KbFilterChip:new{
-                text = opts.cloud_text,
-                font_size = fs,
-                arrow = false,
-                file = CLOUD_ICON,
-                callback = opts.cloud_cb,
-                min_height = min_h,
-            }
-            left[#left + 1] = cloud_chip
-        end
         if filter_text and filter_text ~= "" and opts.filter_cb then
             left[#left + 1] = make_chip(filter_text, true, opts.filter_cb, "appbar.filebrowser")
         end
@@ -1060,7 +1049,7 @@ function KbScrollGrid:init()
         show_parent = self.show_parent or self,
     }
     self.tb_h = self.title_bar:getHeight()
-    self.has_toolbar = (self.filter_text or self.sort_text or self.view_cb or self.is_selectable_cb or self.cloud_cb) and true or false
+    self.has_toolbar = (self.filter_text or self.sort_text or self.view_cb or self.is_selectable_cb) and true or false
     if self.has_toolbar then
         self.toolbar_widget, self.toolbar_row_h = self:_buildToolbar()
         self.toolbar_h = self.toolbar_widget:getSize().h or 0
@@ -1167,8 +1156,6 @@ function KbScrollGrid:_buildToolbar()
     end
     local tb, row_h = build_kavita_toolbar(self.inner_w, {
         fs = self.fs_toolbar or 15,
-        cloud_text = self.cloud_text,
-        cloud_cb = self.cloud_cb and function() self.cloud_cb(self) end or nil,
         filter_text = self.filter_text,
         filter_cb = self.filter_cb and function() self.filter_cb(self) end or nil,
         sort_text = self.sort_text,
