@@ -38,6 +38,19 @@ local _ = i18n._
 local T = i18n.T
 
 local kbcover = require("kbcover")
+local kbsettings = require("kbsettings")
+
+-- 封面大小三档 → 网格列数（medium = 旧的 3/5 列；未知档位回退 medium）
+local COVER_COLS = {
+    small = { portrait = 4, landscape = 6 },
+    medium = { portrait = 3, landscape = 5 },
+    large = { portrait = 2, landscape = 3 },
+}
+
+local function cover_cols(size, portrait)
+    local cols = COVER_COLS[size] or COVER_COLS.medium
+    return portrait and cols.portrait or cols.landscape
+end
 
 -- 插件自带 SVG 图标（KOReader mdlight 图标集没有 cloud / cloud_check）
 local PLUGIN_DIR = debug.getinfo(1, "S").source:match("^@(.*/)") or "./"
@@ -1058,7 +1071,7 @@ function KbScrollGrid:init()
         self.item_width = self.layout_w - 2 * self.item_margin
         self.item_height = self.cover_height + 2 * self.list_vpad
     else
-        self.nb_cols = self.portrait_mode and self.nb_cols_portrait or self.nb_cols_landscape
+        self.nb_cols = cover_cols(kbsettings.getCoverSize(), self.portrait_mode)
         self.item_margin = px(7)
         self.item_width = math.floor((self.layout_w - (1 + self.nb_cols) * self.item_margin) / self.nb_cols)
         self.title_font_size = 18
@@ -1549,6 +1562,23 @@ function KbScrollGrid:_rebuildView()
     self:_updateTitleSubtitle()
     self:_refreshCoverQueue()
     set_dirty_safe(self, "ui")
+end
+
+-- 封面大小变更（设置页切换后由 CoverSizeChanged 事件触发）：仅网格模式生效，列数变化才重建
+function KbScrollGrid:refreshCoverSize()
+    if not self._ready or self.view_mode ~= "grid" then return end
+    local nb_cols = cover_cols(kbsettings.getCoverSize(), self.portrait_mode)
+    if nb_cols == self.nb_cols then return end
+    self.nb_cols = nb_cols
+    self.item_width = math.floor((self.layout_w - (1 + nb_cols) * self.item_margin) / nb_cols)
+    self.cover_width = self.item_width
+    self.cover_height = math.floor(self.item_width * 1.38)
+    self.item_height = self.cover_height + self.gap_title + self.title_height
+    self:_rebuildView()
+end
+
+function KbScrollGrid:onCoverSizeChanged()
+    self:refreshCoverSize()
 end
 
 -- 应用 / 清空本地过滤：按名称大小写不敏感子串匹配当前已加载条目（纯本地，不联网、不落盘）

@@ -559,5 +559,9 @@ local M = {
     ["图例：空心云 = 未下载；云 + 勾 = 已下载（多卷显示已下载本数）。"] = "Legend: hollow cloud = not downloaded; cloud with check = downloaded (volume count shown for multi-volume).",
     ["数据契约"] = "Data contract",
     ["数据契约（与 Android / Apple 一致）：\n• 文档指纹：partialMD5（KOReader 12 个偏移点 × 1024 字节），小写十六进制。\n• 进度文件：schema / document / progress / percentage / device / device_id / updated_at；WebDAV 条件写 If-Match / If-None-Match，412 冲突重读合并重试（最多 2 次）并回读校验。\n• 云同步元数据：schema 1（document / title / author / ext / size / added_at / updated_at / device / device_id），按 docHash 存放；仅同步「本地导入」的书，书源只读、不提供上传入口。"] = "Data contract (same as Android / Apple):\n• Document fingerprint: partialMD5 (KOReader 12 sample offsets × 1024 bytes), lowercase hex.\n• Progress file: schema / document / progress / percentage / device / device_id / updated_at; WebDAV conditional writes use If-Match / If-None-Match, on 412 re-read, merge and retry (up to 2 times), then read-back verify.\n• Cloud sync metadata: schema 1 (document / title / author / ext / size / added_at / updated_at / device / device_id), stored by docHash; only \"local imports\" are synced, book sources are read-only with no upload entry.",
+    ["封面大小：%1"] = "Cover size: %1",
+    ["小"] = "Small",
+    ["中"] = "Medium",
+    ["大"] = "Large",
 }
 return M

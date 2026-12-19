@@ -8,6 +8,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local DataStorage = require("datastorage")
 local Device = require("device")
 local Dispatcher = require("dispatcher")
+local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
 local MultiInputDialog = require("ui/widget/multiinputdialog")
 local NetworkMgr = require("ui/network/manager")
@@ -36,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261220"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 508273
+local PLUGIN_VERSION_CODE = 508283
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -1663,6 +1664,17 @@ function KavitaBooks:showSettingsDialog(on_saved)
                 text = T(_("首页显示阅读概览：%1"), kbsettings.getShowStatsHome() and _("开") or _("关")),
                 callback = function()
                     kbsettings.setShowStatsHome(not kbsettings.getShowStatsHome())
+                    reopen_hub()
+                end,
+            },
+        },
+        {
+            {
+                text = T(_("封面大小：%1"), ({ small = _("小"), medium = _("中"), large = _("大") })[kbsettings.getCoverSize()] or _("中")),
+                callback = function()
+                    local order = { medium = "large", large = "small", small = "medium" }
+                    kbsettings.setCoverSize(order[kbsettings.getCoverSize()] or "medium")
+                    UIManager:broadcastEvent(Event:new("CoverSizeChanged"))
                     reopen_hub()
                 end,
             },

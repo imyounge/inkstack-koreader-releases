@@ -441,6 +441,18 @@ function kbsettings.setViewMode(v)
     get():flush()
 end
 
+-- 封面大小：small / medium / large（默认 medium）；其余值一律回退 medium
+function kbsettings.getCoverSize()
+    local v = get():readSetting("cover_size")
+    if v == "small" or v == "large" then return v end
+    return "medium"
+end
+
+function kbsettings.setCoverSize(v)
+    get():saveSetting("cover_size", (v == "small" or v == "large") and v or "medium")
+    get():flush()
+end
+
 -- 排序模式：按界面上下文分别保存（home / library / series），默认 "default"
 function kbsettings.getSortMode(context)
     local v = trim(get():readSetting("sort_" .. tostring(context or "home")))
