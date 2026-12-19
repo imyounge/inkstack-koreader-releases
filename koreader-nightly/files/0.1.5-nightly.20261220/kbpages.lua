@@ -2703,6 +2703,7 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
         item_table = items,
         view_mode = kbsettings.getViewMode(),
         search_text = _("搜索"),
+        force_search_chip = true,
         search_cb = function()
             if guardOnlineAction("search") then
                 kbpages.openKavitaSearchDialog(plugin, q)
@@ -3368,6 +3369,15 @@ function kbpages.showGenericHomeMenu(plugin, grid)
                         kbpages._gopds_home_cache = nil
                         kbpages.closeAll()
                         showGenericHome(plugin)
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("过滤当前列表…"),
+                    callback = function()
+                        UIManager:close(dialog)
+                        if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
                     end,
                 },
             },
@@ -4044,6 +4054,15 @@ function kbpages.showWebdavHomeMenu(plugin, grid)
                         kbpages._webdav_dir_cache = {}
                         kbpages.closeAll()
                         showWebdavHome(plugin)
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("过滤当前列表…"),
+                    callback = function()
+                        UIManager:close(dialog)
+                        if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
                     end,
                 },
             },
@@ -5013,6 +5032,26 @@ function kbpages.showHomeMenu(plugin, grid)
                         UIManager:close(dialog)
                         kbpages.closeAll()
                         kbpages.showHome(plugin)
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("搜索…"),
+                    callback = function()
+                        UIManager:close(dialog)
+                        if guardOnlineAction("search") then
+                            kbpages.openKavitaSearchDialog(plugin)
+                        end
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("过滤当前列表…"),
+                    callback = function()
+                        UIManager:close(dialog)
+                        if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
                     end,
                 },
             },

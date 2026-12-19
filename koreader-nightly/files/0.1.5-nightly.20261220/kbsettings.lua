@@ -599,6 +599,16 @@ function kbsettings.setShowStatsHome(on)
     get():flush()
 end
 
+-- 工具栏是否显示「在线搜索 / 本地过滤」胶囊（默认关；入口改到书架菜单）
+function kbsettings.getToolbarSearch()
+    return get():readSetting("toolbar_search") == true
+end
+
+function kbsettings.setToolbarSearch(on)
+    get():saveSetting("toolbar_search", on and true or false)
+    get():flush()
+end
+
 -- 从 Kavita 系列打开的阅读上下文，用于 KOReader 重启后仍能识别「下一话」。
 -- 只持久化安全字段：绝不保存 download_url / cover / href / api key。
 local function clean_book_for_disk(b)

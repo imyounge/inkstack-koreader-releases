@@ -776,7 +776,7 @@ local function build_kavita_toolbar(width, opts)
         local hint = CenterContainer:new{
             dimen = Geom:new{ x = 0, y = 0, w = width, h = row_h },
             TextWidget:new{
-                text = _("点按选择；底部可全选 / 下载本地 / 删除本地 / 完成"),
+                text = _("点按选择 · 点空白处退出"),
                 face = Font:getFace("cfont", 13),
                 bold = false,
                 fgcolor = Blitbuffer.COLOR_DARK_GRAY,
@@ -1095,6 +1095,10 @@ function KbScrollGrid:init()
     self._orig_subtitle = self.subtitle
     -- B-05：本地过滤框（按名称纯本地筛选当前已加载列表，不联网、不落盘）
     self._local_filter_on = self.enable_local_filter and true or false
+    -- 工具栏是否显示「在线搜索」胶囊：设置页开关（默认关）或页面强制显示（搜索结果页）
+    self._toolbar_search_on = self.force_search_chip and true or kbsettings.getToolbarSearch()
+    -- 工具栏是否显示「本地过滤」胶囊：只看设置页开关（默认关），不受 force_search_chip 影响
+    self._toolbar_filter_on = kbsettings.getToolbarSearch()
     self.local_filter = nil
     self._filter_source_items = nil
 
@@ -1235,10 +1239,10 @@ function KbScrollGrid:_buildToolbar()
         sort_text = self.sort_text,
         sort_cb = self.sort_cb and function() self.sort_cb(self) end or nil,
         search_text = self.search_text,
-        search_cb = self.search_cb and function() self.search_cb(self) end or nil,
+        search_cb = (self._toolbar_search_on and self.search_cb) and function() self.search_cb(self) end or nil,
         local_filter_text = self._local_filter_on
             and (self.local_filter and T(_("过滤：%1"), self.local_filter) or _("本地过滤")) or nil,
-        local_filter_cb = self._local_filter_on and function() self:openLocalFilterDialog() end or nil,
+        local_filter_cb = (self._toolbar_filter_on and self._local_filter_on) and function() self:openLocalFilterDialog() end or nil,
         view_text = self.view_text,
         view_cb = self.view_cb and function() self.view_cb(self) end or nil,
         view_mode = self.view_mode,
@@ -1260,6 +1264,13 @@ function KbScrollGrid:refreshToolbar()
     self.content_group[2] = tb
     self.content_group:resetLayout()
     set_dirty_safe(self, "ui")
+end
+
+-- 设置页「工具栏显示搜索与过滤」开关变更后，即时刷新已打开页面的工具栏（不重建单元格）
+function KbScrollGrid:onToolbarSearchChanged()
+    self._toolbar_search_on = self.force_search_chip and true or kbsettings.getToolbarSearch()
+    self._toolbar_filter_on = kbsettings.getToolbarSearch()
+    self:refreshToolbar()
 end
 
 function KbScrollGrid:_buildSelBar()
