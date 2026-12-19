@@ -184,7 +184,7 @@ function kbcloud.listRemoteBooks(opts)
         if code == 404 then
             return {}, nil, 404, headers
         end
-        return nil, err or _("无法读取云同步书籍目录"), code, headers
+        return nil, err or _("无法读取云同步目录"), code, headers
     end
     local items = {}
     local seen = {}

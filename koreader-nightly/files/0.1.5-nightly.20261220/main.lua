@@ -36,7 +36,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261220"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 508124
+local PLUGIN_VERSION_CODE = 508153
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -307,9 +307,11 @@ end
 
 -- 书源连接字段编辑（Kavita / 通用 OPDS / WebDAV）；保存后回调用参数 msg 返回提示
 -- opts（可选）：title 覆盖弹窗标题；on_saved / on_cancel 覆盖默认回跳（用于未配置首开直达表单）
+-- B-06：first_setup 只留必填字段 + 「测试并连接」+ 进度默认跟随说明 + 收起的长帮助 + 「▸ 高级设置」入口
 function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
     kind = kbsettings.normalizeBookSourceType(kind)
     opts = opts or {}
+    local first_setup = opts.first_setup and true or false
     local dialog
     local function after_cancel()
         UIManager:close(dialog)
@@ -324,7 +326,94 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
             UIManager:nextTick(function() on_back(msg) end)
         end
     end
+    local function on_success()
+        if first_setup then
+            UIManager:show(InfoMessage:new{ text = _("连接成功"), timeout = 2 })
+            after_save(nil)
+        else
+            after_save(_("连接成功"))
+        end
+    end
+    local function open_advanced()
+        UIManager:close(dialog)
+        UIManager:nextTick(function()
+            self:showConnectionDialog(function()
+                UIManager:nextTick(function()
+                    if kbsettings.isConfigured() then
+                        if opts.on_saved then
+                            opts.on_saved()
+                        elseif on_back then
+                            on_back(_("连接成功"))
+                        end
+                    else
+                        self:showBookSourceFieldsDialog(kbsettings.getBookSourceType(), on_back, opts)
+                    end
+                end)
+            end)
+        end)
+    end
+    local function show_help(title, text)
+        UIManager:show(TextViewer:new{
+            title = title,
+            text = text,
+        })
+    end
+    local function build_buttons(save_cb)
+        local rows = {}
+        if first_setup then
+            rows[#rows + 1] = { {
+                text = _("进度默认跟随书源，可稍后在设置中更改。"),
+                enabled = false,
+                callback = function() end,
+            } }
+            local help_btn
+            if kind == "kavita" then
+                help_btn = {
+                    text = _("API Key 在哪") .. "…",
+                    callback = function()
+                        show_help(_("API Key 在哪"), _("Kavita → 头像 → 用户设置 → 第三方客户端 / OPDS；OPDS 地址中 /api/opds/ 之后即 Auth Key，也可在「认证密钥」新建。"))
+                    end,
+                }
+            else
+                help_btn = {
+                    text = _("了解更多") .. "…",
+                    callback = function() self:showSourceProtocolHelp(nil) end,
+                }
+            end
+            rows[#rows + 1] = {
+                help_btn,
+                { text = "▸ " .. _("高级设置"), callback = open_advanced },
+            }
+        end
+        rows[#rows + 1] = {
+            {
+                text = _("取消"),
+                id = "close",
+                callback = after_cancel,
+            },
+            {
+                text = first_setup and _("测试并连接") or _("保存"),
+                callback = save_cb,
+            },
+        }
+        return rows
+    end
     if kind == "kavita" then
+        local function save()
+            local fields = dialog:getFields()
+            local server = trim(fields[1] or "")
+            local key = trim(fields[2] or "")
+            local verr = validate_connection(server, key)
+            if verr then
+                UIManager:show(InfoMessage:new{ text = verr, timeout = 4 })
+                return
+            end
+            kbsettings.setServer(server)
+            kbsettings.setApiKey(key)
+            kbsettings.setBookSourceType("kavita")
+            self:resetDataClients()
+            on_success()
+        end
         dialog = MultiInputDialog:new{
             title = opts.title or _("Kavita 服务器与 API Key"),
             fields = {
@@ -334,38 +423,12 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
                     hint = "https://kavita.example.com",
                 },
                 {
-                    description = _("API Key（Kavita 个人资料 → API Key）"),
+                    description = _("API Key（Kavita 个人资料）"),
                     text = kbsettings.getApiKey(),
                     text_type = "password",
                 },
             },
-            buttons = {
-                {
-                    {
-                        text = _("取消"),
-                        id = "close",
-                        callback = after_cancel,
-                    },
-                    {
-                        text = _("保存"),
-                        callback = function()
-                            local fields = dialog:getFields()
-                            local server = trim(fields[1] or "")
-                            local key = trim(fields[2] or "")
-                            local verr = validate_connection(server, key)
-                            if verr then
-                                UIManager:show(InfoMessage:new{ text = verr, timeout = 4 })
-                                return
-                            end
-                            kbsettings.setServer(server)
-                            kbsettings.setApiKey(key)
-                            kbsettings.setBookSourceType("kavita")
-                            self:resetDataClients()
-                            after_save(nil)
-                        end,
-                    },
-                },
-            },
+            buttons = build_buttons(save),
         }
         UIManager:show(dialog)
         dialog:onShowKeyboard()
@@ -376,11 +439,36 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
     local url = is_opds and kbsettings.getOpdsUrl() or kbsettings.getWebdavUrl()
     local user = is_opds and kbsettings.getOpdsUsername() or kbsettings.getWebdavUsername()
     local pass = is_opds and kbsettings.getOpdsPassword() or kbsettings.getWebdavPassword()
+    local function save()
+        local fields = dialog:getFields()
+        local f = {
+            url = trim(fields[1] or ""),
+            username = trim(fields[2] or ""),
+            password = fields[3] or "",
+        }
+        local verr = kbsettings.validateBookSourceFields(kind, f)
+        if verr then
+            UIManager:show(InfoMessage:new{ text = verr, timeout = 4 })
+            return
+        end
+        if is_opds then
+            kbsettings.setOpdsUrl(f.url)
+            kbsettings.setOpdsUsername(f.username)
+            kbsettings.setOpdsPassword(f.password)
+        else
+            kbsettings.setWebdavUrl(f.url)
+            kbsettings.setWebdavUsername(f.username)
+            kbsettings.setWebdavPassword(f.password)
+        end
+        kbsettings.setBookSourceType(kind)
+        self:resetDataClients()
+        on_success()
+    end
     dialog = MultiInputDialog:new{
         title = opts.title or (is_opds and _("通用 OPDS 书源") or _("WebDAV 书源")),
         fields = {
             {
-                description = is_opds and _("OPDS 根 URL（Grimmory /api/v1/opds；Komga /opds/v1.2/catalog；Calibre-Web /opds）") or _("WebDAV 根 URL"),
+                description = is_opds and _("OPDS 根 URL（例：Grimmory /api/v1/opds）") or _("WebDAV 根 URL"),
                 text = url,
                 hint = is_opds and "http://host:3012/api/v1/opds" or "http://host:5005/books",
             },
@@ -394,43 +482,7 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
                 text_type = "password",
             },
         },
-        buttons = {
-            {
-                {
-                    text = _("取消"),
-                    id = "close",
-                    callback = after_cancel,
-                },
-                {
-                    text = _("保存"),
-                    callback = function()
-                        local fields = dialog:getFields()
-                        local f = {
-                            url = trim(fields[1] or ""),
-                            username = trim(fields[2] or ""),
-                            password = fields[3] or "",
-                        }
-                        local verr = kbsettings.validateBookSourceFields(kind, f)
-                        if verr then
-                            UIManager:show(InfoMessage:new{ text = verr, timeout = 4 })
-                            return
-                        end
-                        if is_opds then
-                            kbsettings.setOpdsUrl(f.url)
-                            kbsettings.setOpdsUsername(f.username)
-                            kbsettings.setOpdsPassword(f.password)
-                        else
-                            kbsettings.setWebdavUrl(f.url)
-                            kbsettings.setWebdavUsername(f.username)
-                            kbsettings.setWebdavPassword(f.password)
-                        end
-                        kbsettings.setBookSourceType(kind)
-                        self:resetDataClients()
-                        after_save(T(_("已保存%1配置"), kbsettings.getBookSourceLabel()))
-                    end,
-                },
-            },
-        },
+        buttons = build_buttons(save),
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
@@ -572,7 +624,7 @@ function KavitaBooks:showCloudSyncDialog(on_saved)
     dialog:onShowKeyboard()
 end
 
--- 书库来源与进度同步设置（连接向导）：书库来源三选一 + 阅读进度同步三选一
+-- 书源与进度源设置（连接向导）：书源三选一 + 进度源三选一
 function KavitaBooks:showConnectionDialog(on_saved)
     local hub
     local function close_hub()
@@ -597,7 +649,7 @@ function KavitaBooks:showConnectionDialog(on_saved)
                 end)
             end
             picker = ButtonDialog:new{
-                title = _("选择书库来源"),
+                title = _("选择书源"),
                 buttons = {
                     { { text = _("Kavita（OPDS + 可选 REST API）"), callback = function() choose("kavita") end } },
                     { { text = _("通用 OPDS（OPDS 根 URL + 可选 Basic）"), callback = function() choose("opds") end } },
@@ -623,9 +675,9 @@ function KavitaBooks:showConnectionDialog(on_saved)
                 end
             end
             picker = ButtonDialog:new{
-                title = _("选择阅读进度同步方式"),
+                title = _("选择进度源"),
                 buttons = {
-                    { { text = _("跟随书库来源"), callback = function() choose_progress("follow") end } },
+                    { { text = _("跟随书源"), callback = function() choose_progress("follow") end } },
                     { { text = _("标准 kosync（KOReader 自带 Progress sync）"), callback = function() choose_progress("kosync") end } },
                     { { text = _("关闭（仅本地）"), callback = function() choose_progress("off") end } },
                     { { text = _("返回"), callback = function() UIManager:close(picker); open_hub() end } },
@@ -633,16 +685,11 @@ function KavitaBooks:showConnectionDialog(on_saved)
             }
             UIManager:show(picker)
         end
-        local progress_desc
-        if kbsettings.getProgressSourceType() == "follow" then
-            progress_desc = _("跟随书库来源")
-        else
-            progress_desc = kbsettings.getProgressSourceLabel()
-        end
+        local progress_desc = kbsettings.getProgressSourceLabel()
         local buttons = {
             {
                 {
-                    text = T(_("书库来源：%1（点按切换）…"), kbsettings.getBookSourceLabel()),
+                    text = T(_("书源：%1（点按切换）…"), kbsettings.getBookSourceLabel()),
                     callback = function() open_book_picker() end,
                 },
             },
@@ -662,7 +709,7 @@ function KavitaBooks:showConnectionDialog(on_saved)
             },
             {
                 {
-                    text = T(_("阅读进度同步：%1（点按切换）…"), progress_desc),
+                    text = T(_("进度源：%1（点按切换）…"), progress_desc),
                     callback = function() open_progress_picker() end,
                 },
             },
@@ -672,6 +719,16 @@ function KavitaBooks:showConnectionDialog(on_saved)
                     callback = function()
                         close_hub()
                         UIManager:nextTick(function() self:showKosyncFieldsDialog(open_hub, false) end)
+                    end,
+                },
+            },
+            {
+                {
+                    text = T(_("云同步目录：%1…"),
+                        kbsettings.isCloudSyncConfigured() and _("已配置") or _("未配置")),
+                    callback = function()
+                        close_hub()
+                        UIManager:nextTick(function() self:showCloudSyncDialog(open_hub) end)
                     end,
                 },
             },
@@ -695,7 +752,7 @@ function KavitaBooks:showConnectionDialog(on_saved)
             },
         }
         hub = ButtonDialog:new{
-            title = _("书库来源与进度同步"),
+            title = _("书源与进度源"),
             buttons = buttons,
         }
         UIManager:show(hub)
@@ -865,16 +922,78 @@ function KavitaBooks:showStatsGoalDialog(kind, on_saved)
     dialog:onShowKeyboard()
 end
 
--- 阅读进度同步（kosync）说明（设置页 & 书架菜单共用；按进度源切换文案）
+-- 进度源同步说明（设置页 & 书架菜单共用；精简为摘要 + 3 步，完整协议细节折叠到二级页）
 function KavitaBooks:showKosyncHelp(on_back)
     local mode = kbsettings.getProgressSyncMode()
     local progress_type = kbsettings.getProgressSourceType()
+    local function sync_params()
+        if mode == "kavita" then
+            local server = kbsettings.getServer()
+            if server == "" then server = "https://kavita.example.com" end
+            return server .. "/api/koreader/<API Key>"
+        elseif mode == "kosync" then
+            local base = kbsettings.getKosyncUrl()
+            if base == "" then base = "http://your-kosync-server/api/koreader" end
+            local user = kbsettings.getKosyncUsername()
+            if user == "" then user = _("<用户名>") end
+            return base, user
+        else
+            local root = kbsettings.getWebdavUrl()
+            if root == "" then root = "http://webdav.example.com/books" end
+            return root
+        end
+    end
     local text
     if mode == "kavita" then
-        local server = kbsettings.getServer()
-        if server == "" then server = "https://kavita.example.com" end
-        local sync_url = server .. "/api/koreader/<API Key>"
+        local sync_url = sync_params()
         text = T(_([[
+当前进度源：跟随书源（Kavita），经 Kavita 内置 kosync 接口与 KOReader / Kavita 网页端同步。
+
+1. 打开任意一本书 → 顶部菜单（或 F1）→ 工具 → Progress sync（进度同步）
+2. 打开「Custom sync server」并填写：
+   %1
+3. 用户名、密码填任意非空值即可；之后打开同一本书会自动拉取进度，阅读中会定时推送进度]]), sync_url)
+    elseif mode == "kosync" then
+        local base, user = sync_params()
+        text = T(_([[
+当前进度源：标准 kosync（同 KOReader Progress sync 协议）。插件不内置同步客户端，请在 KOReader 自带 Progress sync 中填写相同配置。
+
+1. 打开任意一本书 → 顶部菜单（或 F1）→ 工具 → Progress sync（进度同步）
+2. 打开「Custom sync server」并填写：
+   %1
+3. 用户名：%2；密码：填插件里设置的 kosync 密码（x-auth-key = md5(密码)，界面不回显）]]), base, user)
+    elseif mode == "webdav" then
+        local root = sync_params()
+        text = T(_([[
+当前进度源：跟随书源（WebDAV）。插件内置进度文件 v1，无需开启 KOReader Progress sync。
+进度写入 %1/kavita-books-sync/progress/<docHash>.json（< 8 KB，不含书名）。
+
+1. 打开同一本书自动拉取远端进度，并与本地按 updated_at 新者胜合并
+2. 阅读中防抖推送，退出/挂起时推送，串行队列避免旧进度覆盖新进度
+3. 写入带 If-Match / If-None-Match；412 冲突重读合并重试（最多 2 次），写后回读校验]]), root)
+    else
+        local book_type = kbsettings.getBookSourceType()
+        local reason
+        if progress_type == "off" then
+            reason = _("当前进度源为「关闭（仅本地）」，阅读进度只保存在本机，不会同步到其他设备。")
+        elseif progress_type == "kosync" then
+            reason = _("当前进度源为「标准 kosync」，但 base URL / 用户名 / 密码尚未填写完整，阅读进度暂存本机；请在 设置 → 书源与进度源 补全标准 kosync 配置。")
+        elseif book_type == "opds" then
+            reason = _("通用 OPDS 未配置标准 kosync，进度仅存本机；改为「标准 kosync」并填写后可跨设备同步。")
+        elseif book_type == "webdav" then
+            reason = _("当前进度源为「跟随书源」，但 WebDAV 根 URL 尚未填写完整，阅读进度暂存本机。")
+        else
+            reason = _("当前进度源为「跟随书源」，但 Kavita 服务器地址或 API Key 尚未填写完整，阅读进度暂存本机。")
+        end
+        text = reason .. "\n\n" .. _("补全进度源后即可继续同步；可在 设置 → 书源与进度源 中修改。")
+    end
+    -- FR-26 ②：界面明确显示解析后的实际进度目标（不只显示源类型名称）
+    text = T(_("当前进度同步目标：%1"), kbsettings.getProgressTargetDescription()) .. "\n\n" .. text
+    local function show_detail()
+        local detail_text
+        if mode == "kavita" then
+            local sync_url = sync_params()
+            detail_text = T(_([[
 当前进度源：跟随书源（Kavita）。墨栈书架本身只负责下载与打开文件，阅读进度同步请使用 KOReader 自带的 kosync 插件（Progress sync）：
 
 1. 打开任意一本书 → 顶部菜单（或 F1）→ 工具 → Progress sync（进度同步）
@@ -885,12 +1004,9 @@ function KavitaBooks:showKosyncHelp(on_back)
 4. 之后打开同一本书会自动拉取进度；阅读中会定时推送进度
 
 说明：同一个 Kavita 账号在手机、Kindle、电脑上的 KOReader 都可共用进度。]]), sync_url)
-    elseif mode == "kosync" then
-        local base = kbsettings.getKosyncUrl()
-        if base == "" then base = "http://your-kosync-server/api/koreader" end
-        local user = kbsettings.getKosyncUsername()
-        if user == "" then user = _("<用户名>") end
-        text = T(_([[
+        elseif mode == "kosync" then
+            local base, user = sync_params()
+            detail_text = T(_([[
 当前进度源：标准 kosync（与 KOReader 自带 Progress sync 插件同协议）。插件不内置同步客户端，请在 KOReader 自带 Progress sync 中填写相同配置：
 
 1. 打开任意一本书 → 顶部菜单（或 F1）→ 工具 → Progress sync（进度同步）
@@ -901,10 +1017,9 @@ function KavitaBooks:showKosyncHelp(on_back)
 4. 之后打开同一本书会自动拉取进度；阅读中会定时推送进度；404 表示暂无进度，不是错误
 
 说明：Android 端使用同一 base URL + 用户名 + 密码即可互通；服务器示例：Grimmory 的 http://<主机>:3012/api/koreader。]]), base, user)
-    elseif mode == "webdav" then
-        local root = kbsettings.getWebdavUrl()
-        if root == "" then root = "http://webdav.example.com/books" end
-        text = T(_([[
+        else
+            local root = sync_params()
+            detail_text = T(_([[
 当前进度源：跟随书源（WebDAV）。插件已内置 WebDAV 进度文件协议 v1，无需填写或开启 KOReader 自带的 Progress sync：
 
 1. 进度文件位置：%1/kavita-books-sync/progress/<partialMD5>.json（缺少目录时自动 MKCOL 创建）
@@ -918,31 +1033,42 @@ function KavitaBooks:showKosyncHelp(on_back)
 
 说明：Android 端按同一协议读写同一文件即可互通；测试可用 KOReader 本机或脚本模拟对端。
 kavita / 标准 kosync 模式下进度同步由 KOReader 自带 Progress sync 负责，插件不做冲突弹窗。]]), root)
-    else
-        local book_type = kbsettings.getBookSourceType()
-        local reason
-        if progress_type == "off" then
-            reason = _("当前进度源为「关闭（仅本地）」，阅读进度只保存在本机，不会同步到其他设备。")
-        elseif progress_type == "kosync" then
-            reason = _("当前进度源为「标准 kosync」，但 base URL / 用户名 / 密码尚未填写完整，阅读进度暂存本机；请在设置 → 书库来源与进度同步 中补全标准 kosync 配置。")
-        elseif book_type == "opds" then
-            reason = _("当前进度源为「跟随书源」；通用 OPDS 尚未单独配置标准 kosync，阅读进度仅保存在本机。如需跨设备同步，请在设置 → 书库来源与进度同步 中把阅读进度同步切换为「标准 kosync」并填写 base URL、用户名、密码。")
-        elseif book_type == "webdav" then
-            reason = _("当前进度源为「跟随书源」，但 WebDAV 根 URL 尚未填写完整，阅读进度暂存本机。")
-        else
-            reason = _("当前进度源为「跟随书源」，但 Kavita 服务器地址或 API Key 尚未填写完整，阅读进度暂存本机。")
         end
-        text = reason .. "\n\n" .. _("阅读进度保存在本机，补全进度源配置后即可继续同步；可在设置 → 书库来源与进度同步 中修改。")
+        UIManager:show(TextViewer:new{
+            title = _("协议细节"),
+            text = detail_text,
+        })
     end
-    -- FR-26 ②：界面明确显示解析后的实际进度目标（不只显示源类型名称）
-    text = T(_("当前进度同步目标：%1"), kbsettings.getProgressTargetDescription()) .. "\n\n" .. text
-    UIManager:show(TextViewer:new{
-        title = _("阅读进度同步（kosync）"),
-        text = text,
-        close_callback = function()
-            if on_back then on_back() end
-        end,
-    })
+    local buttons_table
+    if mode == "kavita" or mode == "kosync" or mode == "webdav" then
+        local viewer
+        buttons_table = {
+            {
+                { text = _("协议细节"), callback = function() show_detail() end },
+                { text = _("关闭"), callback = function()
+                    UIManager:close(viewer)
+                    if on_back then on_back() end
+                end },
+            },
+        }
+        viewer = TextViewer:new{
+            title = _("同步说明"),
+            text = text,
+            buttons_table = buttons_table,
+            close_callback = function()
+                if on_back then on_back() end
+            end,
+        }
+        UIManager:show(viewer)
+    else
+        UIManager:show(TextViewer:new{
+            title = _("同步说明"),
+            text = text,
+            close_callback = function()
+                if on_back then on_back() end
+            end,
+        })
+    end
 end
 
 -- FR-26 ⑤：通用协议地址模板与认证差异说明（仅填表辅助；不新增硬编码书源类型，不改动数据模型）。
@@ -970,9 +1096,10 @@ function KavitaBooks:showSourceProtocolHelp(on_back)
 end
 
 function KavitaBooks:showAboutDialog(on_back)
-    UIManager:show(TextViewer:new{
-        title = _("安全说明 / 关于"),
-        text = T(_([[
+    local function show_security_notes()
+        UIManager:show(TextViewer:new{
+            title = _("安全与更新说明"),
+            text = T(_([[
 墨栈 InkStack · KOReader 插件 v%1
 
 数据源：书源（Kavita / 通用 OPDS / WebDAV）+ 进度源（跟随书源 / 标准 kosync / 关闭仅本地）。
@@ -992,10 +1119,29 @@ function KavitaBooks:showAboutDialog(on_back)
 • 更新只替换 kavitabooks.koplugin 自身文件，不发送 API Key，不影响 KOReader 设置、阅读进度与已下载书籍；更新后需要重启 KOReader 生效。
 
 本插件不修改 KOReader 内核，不使用 SimpleUI 式接管，所有界面均通过官方 Widget 与入口实现。]]), PLUGIN_VERSION),
+        })
+    end
+    local viewer
+    viewer = TextViewer:new{
+        title = _("安全说明 / 关于"),
+        text = T(_([[
+墨栈 InkStack · KOReader 插件 v%1
+书源：Kavita / 通用 OPDS / WebDAV
+进度源：跟随书源 / 标准 kosync / 仅本地]]), PLUGIN_VERSION),
+        buttons_table = {
+            {
+                { text = _("安全与更新说明") .. "…", callback = function() show_security_notes() end },
+                { text = _("关闭"), callback = function()
+                    UIManager:close(viewer)
+                    if on_back then on_back() end
+                end },
+            },
+        },
         close_callback = function()
             if on_back then on_back() end
         end,
-    })
+    }
+    UIManager:show(viewer)
 end
 
 -- 确认清除全部本地下载
@@ -1190,7 +1336,7 @@ function KavitaBooks:showUpdateDialog(on_back)
             local text
             if kbsettings.getUpdateChannel() ~= kbupdate.CHANNEL_NIGHTLY
                 and tostring(PLUGIN_VERSION):find("%-nightly%.") then
-                text = _("当前为 Nightly 版本，版本号高于稳定版，插件不会降级安装；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）。想立即回到当前稳定版，需要手动用稳定版 zip 重装插件（设置、阅读进度与已下载书籍不受影响）。")
+                text = _("当前为 Nightly 版本：插件不会降级安装，下个稳定版发布后「检查更新」会提示升级；想立即回到稳定版，请手动用稳定版 zip 重装插件（设置、进度与已下载书籍不受影响）。")
             else
                 text = T(_("已是最新版本（v%1）"), PLUGIN_VERSION)
             end
@@ -1312,7 +1458,118 @@ function KavitaBooks:runUpdate(res, on_back)
     end)
 end
 
--- 设置总览页
+-- 高级设置子表（B-06）：云同步目录 / Kavita REST API（可选）与重新检测 / 图例 / 数据契约
+function KavitaBooks:showAdvancedSettingsDialog(on_back)
+    local hub
+    local function close_hub()
+        if hub then
+            UIManager:close(hub)
+            hub = nil
+        end
+    end
+    local function reopen()
+        close_hub()
+        self:showAdvancedSettingsDialog(on_back)
+    end
+    local function back()
+        close_hub()
+        if on_back then UIManager:nextTick(on_back) end
+    end
+    local buttons = {
+        {
+            {
+                text = T(_("云同步目录：%1…"),
+                    kbsettings.isCloudSyncConfigured() and _("已配置") or _("未配置")),
+                callback = function()
+                    close_hub()
+                    UIManager:nextTick(function() self:showCloudSyncDialog(reopen) end)
+                end,
+            },
+        },
+    }
+    if kbsettings.getBookSourceType() == "kavita" then
+        local enabled = kbsettings.getApiEnhanced()
+        local has_server = kbsettings.getServer() ~= ""
+        local rest_text
+        if has_server then
+            rest_text = T(_("Kavita REST API（可选）：%1 · %2"),
+                enabled and _("开") or _("关"), rest_status_text())
+        else
+            rest_text = _("Kavita REST API（可选）：填好服务器后自动检测")
+        end
+        buttons[#buttons + 1] = {
+            {
+                text = rest_text,
+                enabled = has_server,
+                callback = function()
+                    kbsettings.setApiEnhanced(not kbsettings.getApiEnhanced())
+                    self:resetDataClients()
+                    reopen()
+                end,
+            },
+        }
+        buttons[#buttons + 1] = {
+            {
+                text = _("重新检测 REST API"),
+                enabled = enabled and has_server,
+                callback = function()
+                    close_hub()
+                    NetworkMgr:runWhenConnected(function()
+                        local busy = InfoMessage:new{ text = _("正在检测 Kavita REST API…"), timeout = nil }
+                        UIManager:show(busy)
+                        if kbpages.waitEpdc then kbpages.waitEpdc() end
+                        UIManager:forceRePaint()
+                        local ok, err = kbapi.probe(true)
+                        UIManager:close(busy)
+                        local msg
+                        if ok then
+                            msg = _("Kavita REST API 可用")
+                        else
+                            msg = T(_("Kavita REST API 不可用：%1"), tostring(err or _("未知错误")))
+                        end
+                        UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
+                        if on_back then on_back() end
+                    end)
+                end,
+            },
+        }
+    end
+    buttons[#buttons + 1] = {
+        {
+            text = _("图例") .. "…",
+            callback = function()
+                UIManager:show(TextViewer:new{
+                    title = _("图例"),
+                    text = _("图例：空心云 = 未下载；云 + 勾 = 已下载（多卷显示已下载本数）。"),
+                })
+            end,
+        },
+    }
+    buttons[#buttons + 1] = {
+        {
+            text = _("数据契约") .. "…",
+            callback = function()
+                UIManager:show(TextViewer:new{
+                    title = _("数据契约"),
+                    text = _([[数据契约（与 Android / Apple 一致）：
+• 文档指纹：partialMD5（KOReader 12 个偏移点 × 1024 字节），小写十六进制。
+• 进度文件：schema / document / progress / percentage / device / device_id / updated_at；WebDAV 条件写 If-Match / If-None-Match，412 冲突重读合并重试（最多 2 次）并回读校验。
+• 云同步元数据：schema 1（document / title / author / ext / size / added_at / updated_at / device / device_id），按 docHash 存放；仅同步「本地导入」的书，书源只读、不提供上传入口。]]),
+                })
+            end,
+        },
+    }
+    buttons[#buttons + 1] = {
+        { text = _("返回"), callback = back },
+    }
+    hub = ButtonDialog:new{
+        title = _("高级设置"),
+        buttons = buttons,
+    }
+    UIManager:show(hub)
+end
+
+-- 设置总览页（B-06：5 组：连接 / 阅读与书架 / 下载与存储 / 更新 / 关于与说明；次要功能收进高级设置）
 function KavitaBooks:showSettingsDialog(on_saved)
     local hub
     local function close_hub()
@@ -1326,52 +1583,69 @@ function KavitaBooks:showSettingsDialog(on_saved)
         close_hub()
         if on_saved then UIManager:nextTick(on_saved) end
     end
+    local function back_to_settings()
+        self:showSettingsDialog(on_saved)
+    end
     -- 切换更新通道：写设置 → 清节流/跳过记录（新通道尽快检查、可重新提示）→ 立即检查更新一次
     local function switch_update_channel(target)
         kbsettings.setUpdateChannel(target)
         kbsettings.setUpdateLastCheck(0)
         kbsettings.setUpdateSkippedVersion("")
         close_hub()
-        self:showUpdateDialog(function() self:showSettingsDialog(on_saved) end)
+        self:showUpdateDialog(back_to_settings)
     end
-    local enabled = kbsettings.getApiEnhanced()
-    local has_server = kbsettings.getServer() ~= ""
+    local function group_header(text)
+        return { { text = text, enabled = false, callback = function() end } }
+    end
     local stats = kbpages.downloadStats()
     local buttons = {
+        group_header(_("连接")),
         {
             {
-                text = T(_("书库来源：%1 · 进度同步：%2…"), kbsettings.getBookSourceLabel(), kbsettings.getProgressSourceLabel()),
+                text = T(_("书源：%1"), kbsettings.getBookSourceLabel()),
+                enabled = false,
+                callback = function() end,
+            },
+        },
+        {
+            {
+                text = T(_("进度源：%1"), kbsettings.getProgressSourceLabel()),
+                enabled = false,
+                callback = function() end,
+            },
+        },
+        {
+            {
+                text = T(_("云同步：%1"), kbsettings.isCloudSyncConfigured() and _("已配置") or _("未配置")),
+                enabled = false,
+                callback = function() end,
+            },
+        },
+        {
+            {
+                text = _("编辑连接…"),
                 callback = function()
                     close_hub()
-                    self:showConnectionDialog(function() self:showSettingsDialog(on_saved) end)
+                    self:showConnectionDialog(back_to_settings)
                 end,
             },
         },
         {
             {
-                text = T(_("下载目录：%1…"), shorten_middle(stats.dir, 44)),
+                text = _("同步说明…"),
                 callback = function()
                     close_hub()
-                    self:showDownloadDirDialog(function() self:showSettingsDialog(on_saved) end)
+                    self:showKosyncHelp(back_to_settings)
                 end,
             },
         },
-        {
-            {
-                text = T(_("云同步书籍 / 云同步目录：%1…"),
-                    kbsettings.isCloudSyncConfigured() and _("已配置") or _("未配置")),
-                callback = function()
-                    close_hub()
-                    self:showCloudSyncDialog(function() self:showSettingsDialog(on_saved) end)
-                end,
-            },
-        },
+        group_header(_("阅读与书架")),
         {
             {
                 text = T(_("书架名称：%1…"), kbsettings.getShelfName()),
                 callback = function()
                     close_hub()
-                    self:showShelfNameDialog(function() self:showSettingsDialog(on_saved) end)
+                    self:showShelfNameDialog(back_to_settings)
                 end,
             },
         },
@@ -1395,24 +1669,6 @@ function KavitaBooks:showSettingsDialog(on_saved)
         },
         {
             {
-                text = T(_("检查更新（当前 v%1）…"), PLUGIN_VERSION),
-                callback = function()
-                    close_hub()
-                    self:showUpdateDialog(function() self:showSettingsDialog(on_saved) end)
-                end,
-            },
-        },
-        {
-            {
-                text = T(_("自动检查更新：%1"), kbsettings.getUpdateAutoCheck() and _("开") or _("关")),
-                callback = function()
-                    kbsettings.setUpdateAutoCheck(not kbsettings.getUpdateAutoCheck())
-                    reopen_hub()
-                end,
-            },
-        },
-        {
-            {
                 text = T(_("退出书籍后返回书架：%1"), kbsettings.getReturnToBookshelf() and _("开") or _("关")),
                 callback = function()
                     kbsettings.setReturnToBookshelf(not kbsettings.getReturnToBookshelf())
@@ -1423,46 +1679,41 @@ function KavitaBooks:showSettingsDialog(on_saved)
                 end,
             },
         },
+        group_header(_("下载与存储")),
+        {
+            {
+                text = T(_("下载目录：%1…"), shorten_middle(stats.dir, 44)),
+                callback = function()
+                    close_hub()
+                    self:showDownloadDirDialog(back_to_settings)
+                end,
+            },
+        },
         {
             {
                 text = T(_("本机存储（已下载 %1 个文件 · %2）…"), stats.files, kbpages.humanSize(stats.bytes)),
                 callback = function()
                     close_hub()
-                    self:showStorageDialog(function() self:showSettingsDialog(on_saved) end)
+                    self:showStorageDialog(back_to_settings)
                 end,
             },
         },
+        group_header(_("更新")),
         {
             {
-                text = _("阅读进度同步（kosync）说明…"),
+                text = T(_("检查更新（当前 v%1）…"), PLUGIN_VERSION),
                 callback = function()
                     close_hub()
-                    self:showKosyncHelp(function() self:showSettingsDialog(on_saved) end)
+                    self:showUpdateDialog(back_to_settings)
                 end,
-            },
-        },
-        {
-            {
-                text = _("安全说明 / 关于…"),
-                callback = function()
-                    close_hub()
-                    self:showAboutDialog(function() self:showSettingsDialog(on_saved) end)
-                end,
-            },
-        },
-        {
-            {
-                text = _("关闭"),
-                callback = function() finish() end,
             },
         },
     }
-    -- 更新通道（仅公开构建支持 Nightly；内部构建 supportsNightly()=false 不显示）：
-    -- 插在「检查更新」与「自动检查更新」之间（原第 8 项之前）
+    -- 更新通道（仅公开构建支持 Nightly；内部构建 supportsNightly()=false 不显示）
     if kbupdate.supportsNightly() then
         local channel_label = kbsettings.getUpdateChannel() == kbupdate.CHANNEL_NIGHTLY
             and _("Nightly（尝鲜）") or _("稳定版")
-        table.insert(buttons, 8, {
+        buttons[#buttons + 1] = {
             {
                 text = T(_("更新通道：%1"), channel_label),
                 callback = function()
@@ -1485,54 +1736,42 @@ function KavitaBooks:showSettingsDialog(on_saved)
                     end
                 end,
             },
-        })
+        }
     end
-    if kbsettings.getBookSourceType() == "kavita" then
-        -- Kavita 专属增强只出现在 Kavita 预设（D-25）
-        local rest_text
-        if has_server then
-            rest_text = T(_("Kavita REST API（可选）：%1 · %2"),
-                enabled and _("开") or _("关"), rest_status_text())
-        else
-            rest_text = _("Kavita REST API（可选）：填好服务器后自动检测")
-        end
-        table.insert(buttons, 5, {
-            {
-                text = rest_text,
-                enabled = has_server,
-                callback = function()
-                    kbsettings.setApiEnhanced(not enabled)
-                    self:resetDataClients()
-                    reopen_hub()
-                end,
-            },
-        })
-        table.insert(buttons, 6, {
-            {
-                text = _("重新检测 REST API"),
-                enabled = enabled and has_server,
-                callback = function()
-                    close_hub()
-                    NetworkMgr:runWhenConnected(function()
-                        local busy = InfoMessage:new{ text = _("正在检测 Kavita REST API…"), timeout = nil }
-                        UIManager:show(busy)
-                        if kbpages.waitEpdc then kbpages.waitEpdc() end
-                        UIManager:forceRePaint()
-                        local ok, err = kbapi.probe(true)
-                        UIManager:close(busy)
-                        local msg
-                        if ok then
-                            msg = _("Kavita REST API 可用")
-                        else
-                            msg = T(_("Kavita REST API 不可用：%1"), tostring(err or _("未知错误")))
-                        end
-                        UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
-                        self:showSettingsDialog(on_saved)
-                    end)
-                end,
-            },
-        })
-    end
+    buttons[#buttons + 1] = {
+        {
+            text = T(_("自动检查更新：%1"), kbsettings.getUpdateAutoCheck() and _("开") or _("关")),
+            callback = function()
+                kbsettings.setUpdateAutoCheck(not kbsettings.getUpdateAutoCheck())
+                reopen_hub()
+            end,
+        },
+    }
+    buttons[#buttons + 1] = group_header(_("关于与说明"))
+    buttons[#buttons + 1] = {
+        {
+            text = _("安全说明 / 关于…"),
+            callback = function()
+                close_hub()
+                self:showAboutDialog(back_to_settings)
+            end,
+        },
+    }
+    buttons[#buttons + 1] = {
+        {
+            text = _("高级设置"),
+            callback = function()
+                close_hub()
+                self:showAdvancedSettingsDialog(back_to_settings)
+            end,
+        },
+    }
+    buttons[#buttons + 1] = {
+        {
+            text = _("关闭"),
+            callback = function() finish() end,
+        },
+    }
     hub = ButtonDialog:new{
         title = T(_("%1设置"), kbsettings.getShelfName()),
         buttons = buttons,
