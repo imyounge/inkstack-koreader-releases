@@ -228,45 +228,32 @@ function KbCell:init()
 
     if self.menu.view_mode == "list" then
         -- 列表模式：小封面 + 标题 + 副信息（作者 / 格式 / ✓ 已下载）
-        self.title_widget = TextBoxWidget:new{
-            text = self.entry.text or "",
-            face = Font:getFace("cfont", self.menu.title_font_size),
-            width = self.menu.list_text_w,
-            height = self.menu.list_title_h,
-            alignment = "left",
-            height_overflow_show_ellipsis = true,
-        }
-        local meta_fs = math.max(11, math.floor(self.menu.title_font_size * 0.72))
-        self.meta_widget = TextBoxWidget:new{
-            text = self.entry.meta_text or "",
-            face = Font:getFace("cfont", meta_fs),
-            width = self.menu.list_text_w,
-            height = self.menu.list_meta_h,
-            alignment = "left",
-            fgcolor = Blitbuffer.COLOR_DARK_GRAY,
-            height_overflow_show_ellipsis = true,
-        }
         self.read_row = VerticalGroup:new{
             align = "left",
             VerticalSpan:new{ width = 0 },
         }
         self.text_col = VerticalGroup:new{
             align = "left",
-            self.title_widget,
+            VerticalSpan:new{ width = 0 }, -- [1] 标题（由 _applyListTextWidth 填充）
             VerticalSpan:new{ width = self.menu.gap_title },
             self.read_row,
-            self.meta_widget,
+            VerticalSpan:new{ width = 0 }, -- [4] 副信息（由 _applyListTextWidth 填充）
         }
+        self:_applyListTextWidth(self.menu.list_text_w)
+        -- 行首勾选框列：选择模式才放内容，平时为空槽不占宽度
+        self.check_holder = HorizontalGroup:new{ align = "center" }
         -- 列表行：小封面与文字块垂直居中对齐
+        self.row_group = HorizontalGroup:new{
+            align = "center",
+            HorizontalSpan:new{ width = self.menu.list_pad_h },
+            self.check_holder,
+            self.stack,
+            HorizontalSpan:new{ width = self.menu.list_gap },
+            self.text_col,
+        }
         self[1] = CenterContainer:new{
             dimen = Geom:new{ x = 0, y = 0, w = self.width, h = self.height },
-            HorizontalGroup:new{
-                align = "center",
-                HorizontalSpan:new{ width = self.menu.list_pad_h },
-                self.stack,
-                HorizontalSpan:new{ width = self.menu.list_gap },
-                self.text_col,
-            },
+            self.row_group,
         }
     else
         self.title_widget = TextBoxWidget:new{
@@ -417,6 +404,10 @@ end
 function KbCell:buildCheckbox(selected)
     local fs = self.menu.title_font_size or 18
     local d = math.max(px(22), px(math.floor(fs * 1.25)))
+    -- 列表模式：行首勾选框列宽与文字区收窄量保持一致（menu.check_d）
+    if self.menu.view_mode == "list" and self.menu.check_d then
+        d = self.menu.check_d
+    end
     return make_check_widget(selected, d)
 end
 
@@ -474,6 +465,38 @@ function KbCell:buildListReadRow(ratio)
     }
 end
 
+-- 列表行文字宽度（进入 / 退出选择模式时行首多一列勾选框）：按新宽度重建标题与副信息文本框。
+-- TextBoxWidget 宽度在构造时固定，无法直接改宽，因此重建后替换 text_col 的 [1] / [4]。
+function KbCell:_applyListTextWidth(w)
+    self._list_text_w = w
+    local title = TextBoxWidget:new{
+        text = self.entry.text or "",
+        face = Font:getFace("cfont", self.menu.title_font_size),
+        width = w,
+        height = self.menu.list_title_h,
+        alignment = "left",
+        height_overflow_show_ellipsis = true,
+    }
+    local meta_fs = math.max(11, math.floor(self.menu.title_font_size * 0.72))
+    local meta = TextBoxWidget:new{
+        text = self.entry.meta_text or "",
+        face = Font:getFace("cfont", meta_fs),
+        width = w,
+        height = self.menu.list_meta_h,
+        alignment = "left",
+        fgcolor = Blitbuffer.COLOR_DARK_GRAY,
+        height_overflow_show_ellipsis = true,
+    }
+    self.title_widget = title
+    self.meta_widget = meta
+    if self.text_col then
+        self.text_col[1] = title
+        self.text_col[4] = meta
+        self.text_col:resetLayout()
+    end
+    if self.row_group then self.row_group:resetLayout() end
+end
+
 -- 列表行文字区内的阅读进度条 + 百分比（无进度时收起，不占高度）
 function KbCell:updateReadRow()
     if not self.read_row then return end
@@ -528,8 +551,21 @@ function KbCell:refreshOverlays()
         items[#items + 1] = { widget = self:buildBadge(count), ax = "right", ay = "top", dx = px(4), dy = px(4) }
     end
     local menu = self.menu
-    if menu and menu.selection_mode and menu:isSelectable(self.entry) then
-        -- 选择模式：勾选框放左上角，避免与右上角已下载徽标重叠
+    if self.check_holder then
+        -- 列表模式：勾选框放行首单独一列（封面之前），不再压在封面上
+        self.check_holder[1] = nil
+        self.check_holder[2] = nil
+        if menu and menu.selection_mode and menu:isSelectable(self.entry) then
+            self.check_holder[1] = self:buildCheckbox(menu.selected[self.entry] and true or false)
+            self.check_holder[2] = HorizontalSpan:new{ width = menu.check_gap or px(9) }
+        end
+        self.check_holder:resetLayout()
+        if menu and self._list_text_w ~= menu.list_text_w then
+            self:_applyListTextWidth(menu.list_text_w)
+        end
+        if self.row_group then self.row_group:resetLayout() end
+    elseif menu and menu.selection_mode and menu:isSelectable(self.entry) then
+        -- 网格模式：勾选框放左上角，避免与右上角已下载徽标重叠
         items[#items + 1] = {
             widget = self:buildCheckbox(menu.selected[self.entry] and true or false),
             ax = "left", ay = "top", dx = px(4), dy = px(4),
@@ -611,6 +647,7 @@ function KbFilterChip:init()
             width = icon_d,
             height = icon_d,
             dim = false,
+            alpha = true,
         })
     end
     if self.text and self.text ~= "" then
@@ -630,6 +667,7 @@ function KbFilterChip:init()
             width = arrow_d,
             height = arrow_d,
             dim = false,
+            alpha = true,
         })
     end
     local pad_v = self.pad_v or px(5)
@@ -1010,7 +1048,11 @@ function KbScrollGrid:init()
         self.list_meta_fs = math.max(11, math.floor(self.title_font_size * 0.72))
         self.list_meta_h = math.ceil(text_height(self.list_meta_fs) * 1.12)
         self.gap_title = px(2)
-        self.list_text_w = self.layout_w - 2 * self.item_margin - 2 * self.list_pad_h - self.cover_width - self.list_gap
+        -- 行首勾选框列（仅选择模式占位）：宽度与 KbCell:buildCheckbox 一致，文字区相应收窄
+        self.check_d = math.max(px(22), px(math.floor(self.title_font_size * 1.25)))
+        self.check_gap = px(9)
+        self.list_text_w_full = self.layout_w - 2 * self.item_margin - 2 * self.list_pad_h - self.cover_width - self.list_gap
+        self.list_text_w = self.list_text_w_full
         self.title_height = self.list_title_h
         self.list_vpad = px(5)
         self.item_width = self.layout_w - 2 * self.item_margin
@@ -1092,6 +1134,11 @@ function KbScrollGrid:init()
         grid = self,
     }
     self.scroll[1] = self.item_group
+    -- 选择模式下点滚动区空白处（子控件都没消费）退出选择模式；工具栏 / 底栏不在范围内
+    self.ges_events = self.ges_events or {}
+    self.ges_events.TapBlank = {
+        GestureRange:new{ ges = "tap", range = function() return self.scroll and self.scroll.dimen end },
+    }
     self.sel_empty = VerticalGroup:new{}
 
     -- 底部选择操作条（预构建以取得高度）
@@ -1359,6 +1406,13 @@ function KbScrollGrid:downloadSelected()
     end
 end
 
+-- 选择模式下点滚动区空白处退出选择模式（单元格 / 工具栏胶囊 / 底栏按钮会先消费点击）
+function KbScrollGrid:onTapBlank()
+    if not self.selection_mode then return false end
+    self:setSelectionMode(false)
+    return true
+end
+
 function KbScrollGrid:setSelectionMode(on)
     on = on and true or false
     if self.selection_mode == on then return end
@@ -1380,6 +1434,11 @@ function KbScrollGrid:setSelectionMode(on)
     local body_h = self.body_h_full - (on and self.sel_bar_h or 0)
     self.scroll.dimen = Geom:new{ x = 0, y = 0, w = self.inner_w, h = body_h }
     self.content_group:resetLayout()
+    -- 列表模式：进入选择模式时行首多一列勾选框，文字区收窄避免行溢出；退出时恢复全宽
+    if self.view_mode == "list" and self.list_text_w_full then
+        self.list_text_w = on and math.max(px(40), self.list_text_w_full - self.check_d - self.check_gap)
+            or self.list_text_w_full
+    end
     for i = 1, #self.cells do
         local cell = self.cells[i]
         if cell and cell.refreshOverlays then
