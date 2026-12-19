@@ -36,7 +36,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261220"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 507926
+local PLUGIN_VERSION_CODE = 507962
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -1007,7 +1007,7 @@ function KavitaBooks:confirmClearLocalDownloads(on_done)
     end
     local dlg
     dlg = ConfirmBox:new{
-        text = T(_("将删除本机已下载的 %1 个文件（共 %2，不影响 Kavita 服务器），确定？"),
+        text = T(_("将删除本机已下载的 %1 个文件（共 %2，不影响远端服务器），确定？"),
             stats.files, kbpages.humanSize(stats.bytes)),
         ok_text = _("删除"),
         ok_callback = function()

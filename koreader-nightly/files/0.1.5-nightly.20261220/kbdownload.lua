@@ -90,24 +90,32 @@ function kbdownload.scanDirHashes(dir, opts)
         if not ok or not valid then return end
         local ok_h, hash = pcall(util.partialMD5, path)
         if ok_h and type(hash) == "string" and hash ~= "" then
-            map[hash:lower()] = path
+            hash = hash:lower()
+            -- 按排序后的路径序遍历，首次命中的路径保持稳定（确定性优先，避免后覆盖前导致 donor 漂移）
+            if not map[hash] then map[hash] = path end
         end
     end
     local function walk(d, depth)
         local ok, iter, state = pcall(lfs.dir, d)
         if not ok then return end
+        local names = {}
         for name in iter, state do
             if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "."
                 and not name:match("%.part$") and not name:match("%.tmp$")
                 and not name:match("%.sdr$") and not name:match("%.bak$") then
-                local full = d .. "/" .. name
-                local attr = lfs.attributes(full)
-                if attr then
-                    if attr.mode == "file" then
-                        consider(full)
-                    elseif attr.mode == "directory" and depth < max_depth then
-                        walk(full, depth + 1)
-                    end
+                names[#names + 1] = name
+            end
+        end
+        -- 按名称排序遍历，保证同哈希多文件时无 scope_dir 全局去重结果确定（D-79）
+        table.sort(names)
+        for _, name in ipairs(names) do
+            local full = d .. "/" .. name
+            local attr = lfs.attributes(full)
+            if attr then
+                if attr.mode == "file" then
+                    consider(full)
+                elseif attr.mode == "directory" and depth < max_depth then
+                    walk(full, depth + 1)
                 end
             end
         end

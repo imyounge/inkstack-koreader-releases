@@ -1627,7 +1627,7 @@ function kbpages.deleteLocalBook(path)
     return true
 end
 
--- 清除全部本地下载：只删除下载目录内通过校验的书籍文件及其阅读 sidecar（不影响 Kavita 服务端），并移除空的系列目录
+-- 清除全部本地下载：只删除下载目录内通过校验的书籍文件及其阅读 sidecar（不影响远端服务器），并移除空的系列目录
 function kbpages.clearAllLocalDownloads()
     local removed, bytes = 0, 0
     local root = kbsettings.getDownloadDir()
@@ -1730,7 +1730,7 @@ function kbpages.confirmDeleteLocal(grid, entries, opts)
     end
     local dlg
     dlg = ConfirmBox:new{
-        text = T(_("将删除 %1 个系列的本地文件（不影响 Kavita 服务器），确定？"), n),
+        text = T(_("将删除 %1 个系列的本地文件（不影响远端服务器），确定？"), n),
         ok_text = _("删除"),
         ok_callback = function()
             UIManager:close(dlg)
@@ -1743,7 +1743,8 @@ function kbpages.confirmDeleteLocal(grid, entries, opts)
                     total_series = total_series + 1
                     total_files = total_files + c
                 end
-                e.local_count = 0
+                -- 按实际删除后结果回填，避免旧目录仍有保留文件时误清零
+                e.local_count = kbpages.localCount(e.text, skey, opts)
             end
             grid:setSelectionMode(false)
             grid:refreshLocalStatus()
@@ -1777,7 +1778,7 @@ function kbpages.confirmDeleteVolumes(menu, entries, on_done)
     end
     local dlg
     dlg = ConfirmBox:new{
-        text = T(_("将删除 %1 个卷册的本地文件（不影响 Kavita 服务器），确定？"), n),
+        text = T(_("将删除 %1 个卷册的本地文件（不影响远端服务器），确定？"), n),
         ok_text = _("删除"),
         ok_callback = function()
             UIManager:close(dlg)

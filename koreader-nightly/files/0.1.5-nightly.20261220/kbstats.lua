@@ -98,12 +98,16 @@ function kbstats.startReading(file, info)
 end
 
 -- 翻页等阅读活动时调用：把上一段活动时间计入当天
+-- 超过 IDLE_CAP（5 分钟）视为合盖/离开，丢弃该空闲段不计入，仅重置基准时间
 function kbstats.touchReading()
     if not current then return end
     local now = os.time()
     local dt = now - (current.last_ts or now)
     if dt <= 0 then return end
-    if dt > IDLE_CAP then dt = IDLE_CAP end
+    if dt > IDLE_CAP then
+        current.last_ts = now
+        return
+    end
     add_seconds_to_day(date_key(current.last_ts or now), dt)
     current.last_ts = now
 end
@@ -121,7 +125,7 @@ function kbstats.isReading(file)
     return current ~= nil and (not file or current.file == file)
 end
 
--- 记录一本书读完（按文件路径去重，不重复计数）
+-- 记录一本书读完（按 (年份, 文件路径) 去重：同年重读不重复计数，跨年重读保留历年记录）
 function kbstats.recordFinished(file, info)
     if not file or file == "" then return false end
     info = info or {}
@@ -150,14 +154,12 @@ function kbstats.recordFinished(file, info)
         series_id = series_id and tostring(series_id):sub(1, 64) or "",
         finished_at = now,
     }
+    local new_year = os.date("%Y", now)
     for i, b in ipairs(books) do
-        if b and b.path == entry.path then
-            -- 同一年重复读完不重复计数；跨年重读更新完成日期，计入新的一年
-            local old_year = os.date("%Y", tonumber(b.finished_at) or 0)
-            local new_year = os.date("%Y", now)
-            if old_year == new_year then
-                entry.finished_at = tonumber(b.finished_at) or now
-            end
+        if b and b.path == entry.path
+            and os.date("%Y", tonumber(b.finished_at) or 0) == new_year then
+            -- 同一年重复读完不重复计数，保留首次完成时间
+            entry.finished_at = tonumber(b.finished_at) or now
             books[i] = entry
             get():saveSetting("books", books)
             get():flush()
@@ -203,15 +205,16 @@ function kbstats.summary(now)
     local daily_goal_minutes = kbstats.getDailyGoalMinutes()
     local daily_goal_seconds = daily_goal_minutes and (daily_goal_minutes * 60) or nil
 
-    -- 本周（周日开始，与图 2 的周日..周六一致）
+    -- 本周（周一开始，周一..周日，对齐 Android / Apple 与中文习惯）
     local t = os.date("*t", now)
     local today_noon = os.time{ year = t.year, month = t.month, day = t.day, hour = 12 }
-    local sunday_noon = today_noon - (t.wday - 1) * 86400
-    local labels = { _("日"), _("一"), _("二"), _("三"), _("四"), _("五"), _("六") }
+    local offset = (t.wday == 1) and 6 or (t.wday - 2)
+    local monday_noon = today_noon - offset * 86400
+    local labels = { _("一"), _("二"), _("三"), _("四"), _("五"), _("六"), _("日") }
     local week = {}
     local week_active = 0
     for i = 0, 6 do
-        local d = os.date("*t", sunday_noon + i * 86400)
+        local d = os.date("*t", monday_noon + i * 86400)
         local key = string.format("%04d-%02d-%02d", d.year, d.month, d.day)
         local sec = tonumber(days[key]) or 0
         if sec > 0 then week_active = week_active + 1 end

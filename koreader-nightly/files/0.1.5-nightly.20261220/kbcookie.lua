@@ -56,7 +56,8 @@ end
 
 function KBCookieJar:store(response_url, headers)
     local parsed_url = url.parse(response_url)
-    local host = parsed_url.host and parsed_url.host:lower()
+    if not parsed_url or not parsed_url.host then return end
+    local host = parsed_url.host:lower()
     if not host then return end
 
     for header_name, value in pairs(headers or {}) do
@@ -103,7 +104,8 @@ end
 
 function KBCookieJar:headerFor(request_url)
     local parsed_url = url.parse(request_url)
-    local host = parsed_url.host and parsed_url.host:lower()
+    if not parsed_url or not parsed_url.host then return nil end
+    local host = parsed_url.host:lower()
     if not host then return nil end
 
     local request_path = parsed_url.path or "/"

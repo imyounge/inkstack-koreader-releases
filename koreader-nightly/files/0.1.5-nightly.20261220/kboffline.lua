@@ -139,27 +139,41 @@ local function is_temp_or_hidden(name)
 end
 
 --- 枚举下载目录内通过完整性校验的本机书籍。
--- 返回条目数组（每项）：
+-- 返回：条目数组, skipped_damaged（非忽略文件但校验失败的损坏文件数；忽略项不计入）。
+-- 兼容旧的单返回值调用 `local books = kboffline.scanLocalBooks()`。
+-- 条目字段：
 --   kind="local_read", text=书名(去扩展名), local_path, format, size, mtime,
 --   series=一级目录展示名(可空；已剥离 B-04 隔离后缀，同名多目录歧义时保留原始目录名区分),
 --   series_key=隔离目录 key(可空), raw_series=原始一级目录名(可空),
 --   ratio, read_at
--- 只走本机文件系统，不发起网络请求。无目录 / 无有效文件时返回空数组。
+-- 只走本机文件系统，不发起网络请求。无目录 / 无有效文件时返回空数组, 0。
 function kboffline.scanLocalBooks(opts)
     opts = opts or {}
     local list = {}
+    local skipped_damaged = 0
     local ok_lfs, lfs = pcall(require, "libs/libkoreader-lfs")
-    if not ok_lfs then return list end
+    if not ok_lfs then return list, 0 end
     local ok_settings, kbsettings = pcall(require, "kbsettings")
-    if not ok_settings then return list end
+    if not ok_settings then return list, 0 end
     local root = kbsettings.getDownloadDir()
-    if type(root) ~= "string" or root == "" then return list end
-    if lfs.attributes(root, "mode") ~= "directory" then return list end
+    if type(root) ~= "string" or root == "" then return list, 0 end
+    if lfs.attributes(root, "mode") ~= "directory" then return list, 0 end
 
     local validator = kboffline._validator or default_validator
     local reader = kboffline._progress_reader
+    local valid_cache = {}
+    local function is_valid(path)
+        local cached = valid_cache[path]
+        if cached == nil then
+            local ok_v, res_v = pcall(validator, path)
+            cached = ok_v and res_v == true
+            valid_cache[path] = cached
+        end
+        return cached
+    end
 
-    -- 预扫描下载根下一级目录：同一干净标题对应 ≥2 个不同目录时，展示名保留原始目录名区分。
+    -- 预扫描下载根下一级目录：仅统计至少含 1 个非临时有效候选文件的目录；
+    -- 同一干净标题对应 ≥2 个此类目录时，展示名保留原始目录名区分（空目录/仅临时或损坏文件不触发歧义）。
     local ambiguous_dirs = {}
     do
         local ok, iter, state = pcall(lfs.dir, root)
@@ -170,10 +184,26 @@ function kboffline.scanLocalBooks(opts)
                     local full = root .. "/" .. name
                     local attr = lfs.attributes(full)
                     if attr and attr.mode == "directory" then
-                        local clean = kboffline.parseSeriesDirName(name)
-                        local bucket_key = tostring(clean):lower()
-                        buckets[bucket_key] = buckets[bucket_key] or {}
-                        buckets[bucket_key][name] = true
+                        local has_valid = false
+                        local ok_child, child_iter, child_state = pcall(lfs.dir, full)
+                        if ok_child then
+                            for child in child_iter, child_state do
+                                if not is_temp_or_hidden(child) then
+                                    local child_full = full .. "/" .. child
+                                    local child_attr = lfs.attributes(child_full)
+                                    if child_attr and child_attr.mode == "file" and is_valid(child_full) then
+                                        has_valid = true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if has_valid then
+                            local clean = kboffline.parseSeriesDirName(name)
+                            local bucket_key = tostring(clean):lower()
+                            buckets[bucket_key] = buckets[bucket_key] or {}
+                            buckets[bucket_key][name] = true
+                        end
                     end
                 end
             end
@@ -186,7 +216,10 @@ function kboffline.scanLocalBooks(opts)
     end
 
     local function consider(path, series)
-        if not validator(path) then return end
+        if not is_valid(path) then
+            skipped_damaged = skipped_damaged + 1
+            return
+        end
         local name = path:match("([^/]+)$") or path
         local base = name:gsub("%.[^%.]+$", "")
         local ext = (name:match("%.([^%.]+)$") or "epub"):lower():gsub("[^%w]", "")
@@ -245,24 +278,33 @@ function kboffline.scanLocalBooks(opts)
     if opts.limit and opts.limit > 0 and #list > opts.limit then
         local out = {}
         for i = 1, opts.limit do out[i] = list[i] end
-        return out
+        return out, skipped_damaged
     end
-    return list
+    return list, skipped_damaged
 end
 
 --- 离线兜底视图模型（纯数据，不含控件）：本机书籍列表 + 离线提示副标题 + 空态 / 重试标记。
 -- 供 kbpages 渲染与独立单测共用。
 function kboffline.buildLocalView(opts)
-    local books = kboffline.scanLocalBooks(opts)
-    local subtitle = _("离线 · 仅显示本地已下载书籍")
+    local books, skipped_damaged = kboffline.scanLocalBooks(opts)
+    skipped_damaged = tonumber(skipped_damaged) or 0
+    local notice = _("离线 · 仅显示本地已下载书籍")
+    local subtitle = notice
     if #books > 0 then
         subtitle = subtitle .. T(_(" · 本机 %1 本"), #books)
+    end
+    local damaged_notice = nil
+    if skipped_damaged > 0 then
+        subtitle = subtitle .. T(_(" · 跳过 %1 个损坏文件"), skipped_damaged)
+        damaged_notice = T(_("已跳过 %1 个损坏文件"), skipped_damaged)
     end
     return {
         books = books,
         count = #books,
+        skipped_damaged = skipped_damaged,
+        damaged_notice = damaged_notice,
         empty = #books == 0,
-        notice = _("离线 · 仅显示本地已下载书籍"),
+        notice = notice,
         subtitle = subtitle,
         has_retry = true,
     }

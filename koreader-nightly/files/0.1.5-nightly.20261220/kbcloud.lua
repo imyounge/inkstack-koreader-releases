@@ -44,6 +44,8 @@ local function safe_component(text, fallback, limit)
 end
 
 -- 把 added_at / updated_at 归一化为 unix 秒；不合法返回 nil（排序排最后）
+-- 支持无时区（延续旧行为：按本地时区解释）、结尾 Z（UTC+0）与 ±HH:MM / ±HHMM 偏移；
+-- 末尾小数秒会被忽略（只保留整秒），无法识别的时间后缀返回 nil。
 local function normalize_time(v)
     if type(v) == "number" and v == v and v >= 0 then
         return math.floor(v)
@@ -53,12 +55,41 @@ local function normalize_time(v)
     if s == "" then return nil end
     local num = tonumber(s)
     if num and num == num and num >= 0 then return math.floor(num) end
-    local y, mo, d, h, mi, sec = s:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)")
+    local y, mo, d, h, mi, sec, rest = s:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(.*)$")
     if not y then return nil end
     y, mo, d, h, mi, sec = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(sec)
     if not y or not mo or not d or mo < 1 or mo > 12 or d < 1 or d > 31 then return nil end
-    local t = os.time{ year = y, month = mo, day = d, hour = h or 0, min = mi or 0, sec = sec or 0, isdst = false }
-    return tonumber(t) or nil
+    rest = rest:gsub("%s+$", "")
+    if rest ~= "" and rest:sub(1, 1) == "." then
+        local after_fraction = rest:match("^%.%d+(.*)$")
+        if not after_fraction then return nil end
+        rest = after_fraction
+    end
+    local offset = 0
+    if rest ~= "" then
+        if rest == "Z" or rest == "z" then
+            offset = 0
+        else
+            local sign, tz_h, tz_m = rest:match("^([+%-])(%d%d):?(%d%d)$")
+            if not sign then return nil end
+            tz_h, tz_m = tonumber(tz_h), tonumber(tz_m)
+            if not tz_h or not tz_m or tz_h > 23 or tz_m > 59 then return nil end
+            offset = (sign == "+" and 1 or -1) * (tz_h * 3600 + tz_m * 60)
+        end
+    end
+    local wall = os.time{ year = y, month = mo, day = d, hour = h or 0, min = mi or 0, sec = sec or 0, isdst = false }
+    if not wall then return nil end
+    wall = tonumber(wall)
+    if rest == "" then
+        -- 无时区：保持历史兼容，按本地时区解释墙上时间
+        return wall
+    end
+    -- 带时区：先把本地时区墙钟时间还原为「同一墙钟的 UTC 纪元」，再减去输入偏移
+    local utc_as_local = os.time(os.date("!*t", wall))
+    if utc_as_local then
+        wall = wall - (utc_as_local - wall)
+    end
+    return wall - offset
 end
 
 -- 匹配云端书文件名；返回 docHash（小写）、扩展名（小写）或 nil
@@ -278,10 +309,16 @@ function kbcloud.downloadBook(plugin, entry, opts)
     local ext = entry.ext or "epub"
 
     inflight[docHash] = true
-    local path, filename, err2
+    -- download_book 成功返回 path, filename, resp_headers；失败返回 nil, err_msg
+    local path, filename, resp_headers, err_msg
     local ok_run, run_err = pcall(function()
-        path, filename, err2 = kbdownload.download_book(
+        local r1, r2, r3 = kbdownload.download_book(
             entry.url, dir, fallback_title, ext, opts.on_progress)
+        if r1 then
+            path, filename, resp_headers = r1, r2, r3
+        else
+            err_msg = r2
+        end
     end)
     inflight[docHash] = nil
 
@@ -290,7 +327,7 @@ function kbcloud.downloadBook(plugin, entry, opts)
         return nil, tostring(run_err)
     end
     if not path then
-        return nil, err2 or _("下载失败")
+        return nil, err_msg or _("下载失败")
     end
 
     -- 完整性 + docHash 一致性校验
