@@ -40,8 +40,8 @@ function kbopds.absolute(href)
     return server .. href
 end
 
--- 同步 GET，成功返回 body 字符串，失败返回 nil, err_text
-function kbopds.fetch(url_str)
+-- 同步 GET 底层：成功返回 body 字符串与响应头（供需要校验 Content-Type 的调用方使用），失败返回 nil, err_text
+local function fetch_raw(url_str)
     if not url_str or url_str == "" then
         return nil, _("地址为空")
     end
@@ -75,7 +75,7 @@ function kbopds.fetch(url_str)
         return nil, _("服务器响应过大")
     end
     if code == 200 then
-        return table.concat(chunks)
+        return table.concat(chunks), headers or {}
     end
     local msg = KBClient.describe_error(code, block_timeout, total_timeout)
         or (code and ("HTTP " .. tostring(code)))
@@ -86,6 +86,13 @@ function kbopds.fetch(url_str)
     end
     logger.warn("KavitaBooks: fetch failed", code, status)
     return nil, msg
+end
+
+-- 同步 GET，成功返回 body 字符串，失败返回 nil, err_text（保持既有两返回值契约）
+function kbopds.fetch(url_str)
+    local body, err = fetch_raw(url_str)
+    if not body then return nil, err end
+    return body
 end
 
 -- 抓取并解析 feed；返回 feed table 或 nil, err
@@ -367,6 +374,83 @@ function kbopds.parse_feed(feed, kind)
     }
     meta.title = meta.title and meta.title:gsub("%s*%-%s*Storyline$", "") or nil
     return items, meta
+end
+
+------------------------------------------------------------------------
+-- B-05：Kavita 搜索（GET {opdsBase}/series?query=<urlencoded>）
+-- 与 Android 端 OpdsClient.search() 同一契约；复用现有 OPDS 解析（local-name / 条目 id / href）。
+-- 结果只在内存中交给页面展示：不落盘、不缓存；日志只打 sanitizeUrl（不含 API Key）。
+------------------------------------------------------------------------
+
+local SEARCH_FEED_CONTENT_TYPES = {
+    ["application/atom+xml"] = true,
+    ["application/xml"] = true,
+    ["text/xml"] = true,
+}
+
+local function search_content_type(headers)
+    if type(headers) ~= "table" then return "" end
+    local v = headers["content-type"] or headers["Content-Type"]
+    if type(v) ~= "string" then
+        for k, val in pairs(headers) do
+            if type(k) == "string" and k:lower() == "content-type" then
+                v = val
+                break
+            end
+        end
+    end
+    if type(v) ~= "string" then return "" end
+    return (v:gsub("^%s+", ""):gsub("%s+$", ""):lower())
+end
+
+local function is_search_feed_content_type(headers)
+    local ct = search_content_type(headers)
+    local main = ct:match("^([^;]+)")
+    if not main then return false end
+    main = main:gsub("^%s+", ""):gsub("%s+$", "")
+    return SEARCH_FEED_CONTENT_TYPES[main] == true
+end
+
+-- 构造搜索 URL：query 全量 RFC3986 百分号编码（空格→%20，& / # / 中文等均编码）
+function kbopds.search_url(query)
+    local base = kbsettings.getOpdsBase()
+    if not base or base == "" then return nil end
+    return base .. "/series?query=" .. util.urlEncode(tostring(query or ""))
+end
+
+-- 搜索系列：返回 series 列表, meta；失败返回 nil, err（不弹窗，由页面给出反馈）
+function kbopds.search_series(query)
+    local q = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if q == "" then
+        return nil, _("请输入搜索关键词")
+    end
+    local url = kbopds.search_url(q)
+    if not url then
+        return nil, _("请先在设置中填写 Kavita 服务器地址和 API Key")
+    end
+    logger.dbg("KavitaBooks: Kavita search", KBClient.sanitizeUrl(url))
+    local body, headers_or_err = fetch_raw(url)
+    if not body then
+        return nil, headers_or_err
+    end
+    if not is_search_feed_content_type(headers_or_err) then
+        logger.warn("KavitaBooks: Kavita search bad content-type", search_content_type(headers_or_err))
+        return nil, _("响应不是有效的 OPDS feed（Content-Type 不是 application/atom+xml）")
+    end
+    local ok, feed = pcall(function() return KBParser:parse(body) end)
+    if not ok or type(feed) ~= "table" or type(feed.feed) ~= "table" then
+        logger.warn("KavitaBooks: Kavita search parse error")
+        return nil, _("解析服务器响应失败")
+    end
+    local items, meta = kbopds.parse_feed(feed, "series")
+    local out = {}
+    for _, it in ipairs(items) do
+        if it.href or it.id then
+            out[#out + 1] = it
+        end
+    end
+    logger.dbg("KavitaBooks: Kavita search results", #out)
+    return out, meta
 end
 
 ------------------------------------------------------------------------

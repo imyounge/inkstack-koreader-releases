@@ -525,5 +525,19 @@ local M = {
     ["切换"] = "Switch",
     ["Nightly 尝鲜版跟随 main 分支自动构建，可能不稳定或包含未完成改动。\n\n请注意：\n1. 切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；\n2. 下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；\n3. 想立即回到当前稳定版，需要手动用稳定版 zip 重装插件（覆盖插件目录后重启 KOReader）；插件设置、阅读进度与已下载书籍不受影响。\n\n切换到 Nightly 尝鲜通道？"] = "Nightly builds follow the main branch and are built automatically; they may be unstable or contain unfinished changes.\n\nPlease note:\n1. Switching back to Stable does not downgrade: the current Nightly build has a higher version code than Stable, so the plugin will not install an older Stable build and keeps the current Nightly build.\n2. After the next Stable release is published, Check for updates will prompt you to update to it (it only prompts; nothing is installed automatically).\n3. To return to the current Stable release right away, reinstall the plugin manually from the Stable zip (overwrite the plugin folder, then restart KOReader); plugin settings, reading progress and downloaded books are unaffected.\n\nSwitch to the Nightly channel?",
     ["旧版目录暂不支持从书架整系列删除，请进入系列逐本删除（或前往设置 → 本机存储清理）"] = "Legacy folders cannot be deleted as a whole from the bookshelf; open the series to delete individual books (or clear all in Settings → Local storage)",
+-- B-05：Kavita 在线搜索 + 本地列表过滤
+    ["搜索 Kavita 系列"] = "Search Kavita series",
+    ["系列名关键词"] = "Series name keyword",
+    ["输入系列名关键词"] = "Enter series name keyword",
+    ["正在搜索「%1」…"] = "Searching \"%1\"…",
+    ["搜索失败"] = "Search failed",
+    ["没有匹配「%1」的系列"] = "No series matching \"%1\"",
+    ["请输入搜索关键词"] = "Enter a search keyword",
+    ["请先在设置中填写 Kavita 服务器地址和 API Key"] = "Fill in the Kavita server address and API Key in settings first",
+    ["本地过滤"] = "Local filter",
+    ["过滤：%1"] = "Filter: %1",
+    ["过滤：%1 · 匹配 %2 项"] = "Filter: %1 · %2 matches",
+    ["过滤当前列表"] = "Filter current list",
+    ["按系列名过滤当前列表（留空显示全部）"] = "Filter the current list by series name (leave blank to show all)",
 }
 return M

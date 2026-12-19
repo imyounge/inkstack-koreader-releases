@@ -16,10 +16,12 @@ local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local IconWidget = require("ui/widget/iconwidget")
 local ImageWidget = require("ui/widget/imagewidget")
+local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local LeftContainer = require("ui/widget/container/leftcontainer")
 local LineWidget = require("ui/widget/linewidget")
 local Menu = require("ui/widget/menu")
+local MultiInputDialog = require("ui/widget/multiinputdialog")
 local ProgressWidget = require("ui/widget/progresswidget")
 local ScrollableContainer = require("ui/widget/container/scrollablecontainer")
 local TextBoxWidget = require("ui/widget/textboxwidget")
@@ -740,6 +742,13 @@ local function build_kavita_toolbar(width, opts)
         if opts.sort_text and opts.sort_text ~= "" and opts.sort_cb then
             left[#left + 1] = make_chip(opts.sort_text, true, opts.sort_cb, "align.left")
         end
+        -- 在线搜索（仅 Kavita 首页 / 资料库 / 搜索结果页传入）与本地过滤框：小屏紧凑模式退化为图标胶囊
+        if opts.search_cb then
+            left[#left + 1] = make_chip(compact and "" or (opts.search_text or _("搜索")), false, opts.search_cb, "appbar.search")
+        end
+        if opts.local_filter_cb then
+            left[#left + 1] = make_chip(compact and "" or (opts.local_filter_text or _("本地过滤")), false, opts.local_filter_cb, "edit")
+        end
         if opts.view_cb then
             local view_icon = (opts.view_mode == "list") and "column.one" or "column.three"
             right[#right + 1] = make_chip(compact and "" or (opts.view_text or ""), false, opts.view_cb, view_icon)
@@ -1029,6 +1038,10 @@ function KbScrollGrid:init()
     self.selected = {}
     self.selected_count = 0
     self._orig_subtitle = self.subtitle
+    -- B-05：本地过滤框（按名称纯本地筛选当前已加载列表，不联网、不落盘）
+    self._local_filter_on = self.enable_local_filter and true or false
+    self.local_filter = nil
+    self._filter_source_items = nil
 
     -- 标题栏
     self.title_bar = TitleBar:new{
@@ -1049,7 +1062,8 @@ function KbScrollGrid:init()
         show_parent = self.show_parent or self,
     }
     self.tb_h = self.title_bar:getHeight()
-    self.has_toolbar = (self.filter_text or self.sort_text or self.view_cb or self.is_selectable_cb) and true or false
+    self.has_toolbar = (self.filter_text or self.sort_text or self.view_cb or self.is_selectable_cb
+        or self.search_cb or self._local_filter_on) and true or false
     if self.has_toolbar then
         self.toolbar_widget, self.toolbar_row_h = self:_buildToolbar()
         self.toolbar_h = self.toolbar_widget:getSize().h or 0
@@ -1160,6 +1174,11 @@ function KbScrollGrid:_buildToolbar()
         filter_cb = self.filter_cb and function() self.filter_cb(self) end or nil,
         sort_text = self.sort_text,
         sort_cb = self.sort_cb and function() self.sort_cb(self) end or nil,
+        search_text = self.search_text,
+        search_cb = self.search_cb and function() self.search_cb(self) end or nil,
+        local_filter_text = self._local_filter_on
+            and (self.local_filter and T(_("过滤：%1"), self.local_filter) or _("本地过滤")) or nil,
+        local_filter_cb = self._local_filter_on and function() self:openLocalFilterDialog() end or nil,
         view_text = self.view_text,
         view_cb = self.view_cb and function() self.view_cb(self) end or nil,
         view_mode = self.view_mode,
@@ -1223,6 +1242,8 @@ function KbScrollGrid:_updateTitleSubtitle()
     local text
     if self.selection_mode then
         text = T(_("已选 %1 项"), self.selected_count or 0)
+    elseif self.local_filter then
+        text = T(_("过滤：%1 · 匹配 %2 项"), self.local_filter, self:_contentCount(self.items))
     else
         text = self._orig_subtitle
     end
@@ -1396,6 +1417,113 @@ function KbScrollGrid:refreshLocalStatus()
         self:_updateSelBar()
     else
         set_dirty_safe(self, "ui")
+    end
+end
+
+-- B-05：本地过滤框入口（按名称筛选当前已加载列表；留空确认即清空并恢复完整列表）
+function KbScrollGrid:openLocalFilterDialog()
+    if not self._local_filter_on then return end
+    local dlg
+    dlg = MultiInputDialog:new{
+        title = _("过滤当前列表"),
+        fields = {
+            {
+                description = _("按系列名过滤当前列表（留空显示全部）"),
+                text = self.local_filter or "",
+                hint = _("输入关键词"),
+            },
+        },
+        buttons = {
+            {
+                {
+                    text = _("取消"),
+                    id = "close",
+                    callback = function()
+                        UIManager:close(dlg)
+                    end,
+                },
+                {
+                    text = _("确定"),
+                    callback = function()
+                        local fields = dlg:getFields()
+                        local q = tostring((fields and fields[1]) or "")
+                        q = q:gsub("^%s+", ""):gsub("%s+$", "")
+                        UIManager:close(dlg)
+                        self:setLocalFilter(q)
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(dlg)
+    if dlg.onShowKeyboard then dlg:onShowKeyboard() end
+end
+
+function KbScrollGrid:_matchesLocalFilter(entry, q_lower)
+    if type(entry) ~= "table" then return false end
+    if entry.kind == "header" or entry.kind == "custom" then return false end
+    local name = entry.text
+    if name == nil or name == "" then name = entry.title end
+    if (name == nil or name == "") and entry.filename then name = entry.filename end
+    if name == nil or name == "" then name = entry.name end
+    if not name then return false end
+    return tostring(name):lower():find(q_lower, 1, true) ~= nil
+end
+
+-- 重建网格单元格 / 行索引（仅本地重排，不请求网络）
+function KbScrollGrid:_rebuildView()
+    self.cells = {}
+    self.cell_by_entry = {}
+    self.row_bounds = {}
+    self.built_items = 0
+    self.rows_height = 0
+    self._open_row = nil
+    self._bottom_attached = false
+    self.item_group = VerticalGroup:new{ align = "left" }
+    if self.scroll then
+        self.scroll[1] = self.item_group
+        self.scroll._scroll_offset_y = 0
+    end
+    self:_appendItems(#self.items)
+    self:_updateStatusLabel(false)
+    self:_reflowScroll(false)
+    self:_updateTitleSubtitle()
+    self:_refreshCoverQueue()
+    set_dirty_safe(self, "ui")
+end
+
+-- 应用 / 清空本地过滤：按名称大小写不敏感子串匹配当前已加载条目（纯本地，不联网、不落盘）
+function KbScrollGrid:setLocalFilter(query)
+    if not self._local_filter_on then return end
+    local q = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if self.selection_mode then self:setSelectionMode(false) end
+    if q == "" then
+        if not self.local_filter then return end
+        self.local_filter = nil
+        if self._filter_source_items then
+            self.items = self._filter_source_items
+            self._filter_source_items = nil
+        end
+    else
+        if not self._filter_source_items then
+            self._filter_source_items = self.items
+        end
+        local q_lower = q:lower()
+        local filtered = {}
+        for _, entry in ipairs(self._filter_source_items) do
+            if self:_matchesLocalFilter(entry, q_lower) then
+                filtered[#filtered + 1] = entry
+            end
+        end
+        self.local_filter = q
+        self.items = filtered
+    end
+    self:_rebuildView()
+    if self.has_toolbar then
+        self:refreshToolbar()
+    end
+    if self.local_filter and self:_contentCount(self.items) == 0 then
+        UIManager:show(InfoMessage:new{ text = T(_("没有匹配「%1」的系列"), self.local_filter), timeout = 2 })
     end
 end
 
@@ -1650,6 +1778,13 @@ function KbScrollGrid:_contentCount(list)
 end
 
 function KbScrollGrid:_updateStatusLabel(repaint)
+    if self.local_filter then
+        -- 本地过滤期间只展示匹配计数，不展示「加载更多」等联网语义
+        local matched = self:_contentCount(self.items)
+        self:_setStatus(T(_("— 共 %1 项 —"), matched))
+        if repaint then set_dirty_safe(self, "ui") end
+        return
+    end
     local total = self:itemCount()
     if not self.fetch_page and not self.fetch_more then
         total = self:_contentCount(self.items)
@@ -1730,6 +1865,8 @@ end
 
 function KbScrollGrid:_maybeLoadMore()
     if self._loading_more or self._closing or not self._ready then return end
+    -- 本地过滤期间只筛选已加载条目，不触发联网加载更多（保证「纯本地、不联网」）
+    if self.local_filter then return end
     if not self.fetch_page and not self.fetch_more then return end
     if self.fetch_more then
         if not self.has_more then return end

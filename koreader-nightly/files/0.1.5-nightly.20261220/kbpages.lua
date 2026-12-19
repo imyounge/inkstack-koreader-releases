@@ -3046,6 +3046,149 @@ local function open_generic_search_dialog(plugin, template)
     dlg:onShowKeyboard()
 end
 
+------------------------------------------------------------------------
+-- B-05：Kavita 在线搜索（首页 / 资料库 / 搜索结果页工具栏入口 + 结果页）
+-- 接口沿用 Android 端 OpdsClient.search()：GET {base}/api/opds/{key}/series?query=...
+-- 结果只在内存中展示（现有系列网格 / 列表 + 已下载角标 / 进度 / 本地计数），不落盘、不写日志。
+------------------------------------------------------------------------
+kbpages.openKavitaSearchDialog = function(plugin, initial_query)
+    local dlg
+    dlg = MultiInputDialog:new{
+        title = _("搜索 Kavita 系列"),
+        fields = {
+            {
+                description = _("系列名关键词"),
+                text = initial_query or "",
+                hint = _("输入系列名关键词"),
+            },
+        },
+        buttons = {
+            {
+                {
+                    text = _("取消"),
+                    id = "close",
+                    callback = function() UIManager:close(dlg) end,
+                },
+                {
+                    text = _("搜索"),
+                    callback = function()
+                        local fields = dlg:getFields()
+                        local q = gtrim((fields and fields[1]) or "")
+                        UIManager:close(dlg)
+                        if q == "" then return end
+                        kbpages.searchKavita(plugin, q)
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(dlg)
+    if dlg.onShowKeyboard then dlg:onShowKeyboard() end
+end
+
+-- 发起 Kavita 搜索：离线拦截 → 加载提示 → kbopds.search_series（同源守卫 / 响应校验 / 日志脱敏）
+-- 成功且非空 → 打开结果页；空结果 / 失败 → 轻提示或错误提示（保留当前页面）
+function kbpages.searchKavita(plugin, query)
+    local q = gtrim(query or "")
+    if q == "" then return end
+    if not guardOnlineAction("search") then return end
+    NetworkMgr:runWhenConnected(function()
+        local busy = show_busy(T(_("正在搜索「%1」…"), q))
+        local items, err = kbopds.search_series(q)
+        close_busy(busy)
+        if not items then
+            show_error(err, _("搜索失败"))
+            return
+        end
+        if #items == 0 then
+            UIManager:show(InfoMessage:new{ text = T(_("没有匹配「%1」的系列"), q), timeout = 3 })
+            return
+        end
+        kbpages.showKavitaSearchResults(plugin, q, items)
+    end)
+end
+
+function kbpages.showKavitaSearchResults(plugin, query, items, opts)
+    opts = opts or {}
+    local q = gtrim(query or "")
+    items = items or {}
+    local grid
+    local subtitle = T(_("共 %1 个系列"), #items)
+    if opts.source then subtitle = subtitle .. " · " .. opts.source end
+    local function reopen_results()
+        if grid and not grid._closing then
+            forget(grid)
+            UIManager:close(grid)
+        end
+        kbpages.showKavitaSearchResults(plugin, q, items, opts)
+    end
+    grid = KbGrid:new{
+        title = T(_("搜索：%1"), q),
+        subtitle = subtitle,
+        item_table = items,
+        view_mode = kbsettings.getViewMode(),
+        search_text = _("搜索"),
+        search_cb = function()
+            if guardOnlineAction("search") then
+                kbpages.openKavitaSearchDialog(plugin, q)
+            end
+        end,
+        enable_local_filter = true,
+        view_text = kbpages.view_label(),
+        view_cb = function()
+            kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
+            reopen_results()
+        end,
+        title_bar_left_icon = "back.top",
+        left_button_cb = function(g)
+            forget(g)
+            UIManager:close(g)
+        end,
+        close_cb = function(g) forget(g) end,
+        meta_text_cb = function(e)
+            if e.author and e.author ~= "" then return e.author end
+            if e.pages then return T(_("%1 页"), tostring(e.pages)) end
+            return ""
+        end,
+        local_count_cb = function(entry)
+            return kbpages.localCount(entry.text, kbpages.seriesKeyFor(entry), {
+                get_items = function() return grid and grid.items end,
+            })
+        end,
+        read_progress_cb = function(entry)
+            return kbpages.seriesReadRatio(entry, {
+                get_items = function() return grid and grid.items end,
+            })
+        end,
+        is_selectable_cb = function(entry) return entry and entry.kind == "series" end,
+        download_candidate_cb = function(entry) return entry and entry.kind == "series" end,
+        download_local_cb = function(g, entries) kbpages.confirmDownloadSeries(g, entries) end,
+        delete_local_cb = function(g, entries)
+            kbpages.confirmDeleteLocal(g, entries, {
+                get_items = function() return g and g.items end,
+            })
+        end,
+        item_select_cb = function(g, item, cell)
+            kbpages.openSeries(plugin, item, {
+                grid = g,
+                cell = cell,
+                entry = item,
+                get_items = function() return g and g.items end,
+            })
+        end,
+        item_hold_cb = function(g, item)
+            kbpages.showSeriesSummary(item, function()
+                if g and not g._closing then g:selectEntry(item) end
+            end)
+        end,
+    }
+    kbpages._dev_last_grid = grid
+    remember(grid)
+    UIManager:show(grid)
+    if opts.on_shown then pcall(opts.on_shown, grid) end
+    return grid
+end
+
 -- 本机阅读记录（通用 OPDS 下无 on-deck，用本机下载目录里读过的书兜底「最近阅读」）
 local function scan_local_reading_records(limit)
     local list = {}
@@ -3581,6 +3724,7 @@ showGenericFeed = function(plugin, feed_url, opts)
             view_mode = kbsettings.getViewMode(),
             filter_text = filter_text,
             filter_cb = filter_cb,
+            enable_local_filter = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -3870,6 +4014,7 @@ showGenericHome = function(plugin, opts)
             view_mode = kbsettings.getViewMode(),
             filter_text = home_filter_text,
             filter_cb = home_filter_cb,
+            enable_local_filter = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -4197,6 +4342,7 @@ showWebdavDir = function(plugin, relpath, opts)
             view_mode = kbsettings.getViewMode(),
             filter_text = _("筛选"),
             filter_cb = function() open_webdav_filter_dialog(plugin, rel, title, filter) end,
+            enable_local_filter = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -4458,6 +4604,7 @@ showWebdavHome = function(plugin, opts)
             view_mode = kbsettings.getViewMode(),
             filter_text = _("筛选"),
             filter_cb = function() open_webdav_filter_dialog(plugin, "", kbsettings.getShelfName(), filter) end,
+            enable_local_filter = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -4818,6 +4965,13 @@ function kbpages.showHome(plugin, opts)
                     end
                 end)
             end,
+            search_text = _("搜索"),
+            search_cb = function()
+                if guardOnlineAction("search") then
+                    kbpages.openKavitaSearchDialog(plugin)
+                end
+            end,
+            enable_local_filter = true,
             sort_text = kbpages.sort_label(sort_options, sort_mode),
             sort_cb = function()
                 kbpages.showSortDialog(_("书架排序"), sort_options, sort_mode, function(v)
@@ -5491,6 +5645,13 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                     end
                 end)
             end,
+            search_text = _("搜索"),
+            search_cb = function()
+                if guardOnlineAction("search") then
+                    kbpages.openKavitaSearchDialog(plugin)
+                end
+            end,
+            enable_local_filter = true,
             sort_text = kbpages.sort_label(sort_options, sort_mode),
             sort_cb = function()
                 kbpages.showSortDialog(_("资料库排序"), sort_options, sort_mode, function(v)
