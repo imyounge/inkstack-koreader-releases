@@ -3,14 +3,14 @@
   "app": "KavitaBooks",
   "name": "Kavita Books (KOReader)",
   "version": "0.1.5",
-  "version_code": 507588,
-  "version_name": "0.1.5-nightly.20261219",
+  "version_code": 507860,
+  "version_name": "0.1.5-nightly.20261220",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-19T11:48:35+00:00",
-  "notes": "Nightly build 0.1.5-nightly.20261219 (version_code 507588) · main@4d0e42c\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
-  "files_base": "files/0.1.5-nightly.20261219",
-  "total_size": 793702,
+  "published_at": "2026-12-19T16:20:52+00:00",
+  "notes": "Nightly build 0.1.5-nightly.20261220 (version_code 507860) · main@1fb7fab\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
+  "files_base": "files/0.1.5-nightly.20261220",
+  "total_size": 794281,
   "files": [
     {
       "path": "_meta.lua",
@@ -79,8 +79,8 @@
     },
     {
       "path": "kbpages.lua",
-      "size": 300663,
-      "sha256": "983f54127623252f5a53ef42fc1b4077125b5d39495b4c922563b8a5dc7b82ff"
+      "size": 301242,
+      "sha256": "7bcdec4a41fef59167e78522945b8863ea8c5baa8c627b22ad38acc8ff0bf7bb"
     },
     {
       "path": "kbparser.lua",
@@ -120,7 +120,7 @@
     {
       "path": "main.lua",
       "size": 69508,
-      "sha256": "eded7ca403f675238b479e9dc7224ef146816a8f3e5a92238cd7113e7fdaf860"
+      "sha256": "b7e0cf63acbf6b380d42054452ce89011f926544c3ab9d58d64f3535fed71417"
     },
     {
       "path": "icons/cloud.svg",
@@ -139,6 +139,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 200187,
-  "zip_sha256": "843e1d8c2a3531e7f1ac0fff95d5ef865dbfe6674897bf27dbe57b0e83db4f72"
+  "zip_size": 200386,
+  "zip_sha256": "a8e4fa5aa26689f33f85ffd9173668ceb72f296056b11c4b8827ea313bb36d6d"
 }
