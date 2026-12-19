@@ -2,13 +2,13 @@
   "schema": 1,
   "app": "KavitaBooks",
   "name": "Kavita Books (KOReader)",
-  "version": "0.1.4",
-  "version_code": 7,
+  "version": "0.1.5",
+  "version_code": 8,
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-19T07:33:46+08:00",
-  "notes": "更新源迁移：默认更新清单与 Nightly 清单改指公开只读分发仓 `imyounge/inkstack-koreader-releases` 的 GitHub Pages（`https://imyounge.github.io/inkstack-koreader-releases/koreader/latest.json`、`https://imyounge.github.io/inkstack-koreader-releases/koreader-nightly/latest.json`）。源码仓已转为私有，公开分发仓只放构建产物与更新清单；旧版（≤ 0.1.3）仍指向旧地址，需手动用稳定版 zip 重装一次。 `pages.yml`：不再使用仓库自身 Pages（移除 `configure-pages` / `upload-pages-artifact` / `deploy-pages` 与 `pages: write`、`id-token: write`）；改为把 `docs/` 全站（含 `koreader/` 稳定产物）与 `koreader-nightly/` 叠加推送到公开分发仓 `gh-pages` 分支（clone → 覆盖同名文件、不删已有文件 → push，冲突重试一次），发布后在线校验稳定 / Nightly 清单与 zip 的 SHA-256。 版本：`version` 由 `0.1.3` 升为 `0.1.4`，`PLUGIN_VERSION_CODE` 由 6 递增为 7；清单 schema、路径白名单与更新机制均不变。",
-  "files_base": "files/0.1.4",
-  "total_size": 745508,
+  "published_at": "2026-12-19T09:02:54+08:00",
+  "notes": "多选模式新增「**下载本地 (N)**」批量下载：系列网格 / 资料库系列网格 / 卷册列表 / 卷册网格 4 个入口；确认后只下载本机还没有的卷册，已下载的自动跳过；系列多选按钮上的 N 为**选中系列数**（不预取 feed，实际缺失卷册在确认后读取时确定）。 批量下载支持取消（保留已完成本数）、失败继续并汇总结果、哈希去重、窄屏底栏自动折两行、离线提示与拦截。 修 2 处上一版内测问题：底栏「所选没有已下载文件」误提示（无候选时改为「所选已全部下载」或按实际选择判断）、卷册多选汇总「跳过已下载 M 本」（`skipped_initial` 正确传入）。 版本：`version` 由 `0.1.4` 升为 `0.1.5`，`PLUGIN_VERSION_CODE` 由 7 递增为 8；清单 schema、路径白名单与更新机制均不变。",
+  "files_base": "files/0.1.5",
+  "total_size": 766605,
   "files": [
     {
       "path": "_meta.lua",
@@ -52,8 +52,8 @@
     },
     {
       "path": "kbgrid.lua",
-      "size": 85778,
-      "sha256": "4e4790825f473257e81db6a8c4a50c9270ec8874a98fbc07ffc13df952b712f1"
+      "size": 89510,
+      "sha256": "b0b61902d537a00771c69d6ba9b3e105f7b0a4d11e63e940a564c5a2b0b9e751"
     },
     {
       "path": "kbi18n.lua",
@@ -62,13 +62,13 @@
     },
     {
       "path": "kblocale.lua",
-      "size": 50588,
-      "sha256": "836e7809112ce9446a47143b6f6c53b2eb220e1c91c35ab15a9a2e8abcf95ddb"
+      "size": 51711,
+      "sha256": "70cf6dedfcdf77573c69f5bfedc53ae2c85e76de6dc1f399c493dc90011f0a59"
     },
     {
       "path": "kboffline.lua",
-      "size": 9968,
-      "sha256": "faf367ca6e3b84011e5b3f4741798c6e26147bdfea6d0bcb5e12a8dc8177b216"
+      "size": 10038,
+      "sha256": "961a9b2ce5fb8b0b92bde98b635516262e128230c5b287b80d2fba78ef9bf74a"
     },
     {
       "path": "kbopds.lua",
@@ -77,8 +77,8 @@
     },
     {
       "path": "kbpages.lua",
-      "size": 264244,
-      "sha256": "e6235c9791efcf899fb80c317cd34f59c9637ab51cc72bd791d5092e68e6e1fc"
+      "size": 280416,
+      "sha256": "c1d062801e1f674b511606563f1fa0fe65d17fcf5bc857333441a4619b31653f"
     },
     {
       "path": "kbparser.lua",
@@ -118,7 +118,7 @@
     {
       "path": "main.lua",
       "size": 69483,
-      "sha256": "1a0d1f253ac64345ee3160a13cc20cc0f67b567c99750020daeb0fde4e9c923a"
+      "sha256": "71513fe677e9249fa0eca540f85d49eb7bdc8bf58cce4fa581e7e675ec30fce3"
     },
     {
       "path": "icons/cloud.svg",
@@ -137,6 +137,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 190453,
-  "zip_sha256": "932529c7447425b0f06a378c295d0d4e64023c046c96cee850f01b050a2003e7"
+  "zip_size": 194268,
+  "zip_sha256": "9cc52632a3e06f849e66070b6eab7250cc490f9e2f748434b7a26a816eabd31c"
 }
