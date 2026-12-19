@@ -95,22 +95,81 @@ local showWebdavDir
 local showCloudImport
 local refresh_webdav_session_books
 
+local ok_sha2, sha2 = pcall(require, "ffi/sha2")
+
 -- 从 series_item 中提取可安全持久化的数字系列 id（绝不保存带 API Key 的 href）
 local function extract_series_id(series_item)
     if type(series_item) ~= "table" then return nil end
+    local sid = series_item.series_id
+    if type(sid) == "number" then return tostring(math.floor(sid)) end
+    if type(sid) == "string" and sid:match("^%d+$") then return sid end
     local href = series_item.href
     if type(href) == "string" then
-        local tail = href:match("/(%d+)/?$")
+        local tail = href:match("/series/(%d+)") or href:match("[?&]seriesId=(%d+)") or href:match("/(%d+)/?$")
         if tail then return tail end
     end
     local id = series_item.id
-    if type(id) == "number" then return tostring(id) end
+    if type(id) == "number" then return tostring(math.floor(id)) end
     if type(id) == "string" then
         if id:match("^%d+$") then return id end
-        local tail = id:match("(%d+)$")
+        local tail = id:match("/series/(%d+)") or id:match("/(%d+)$") or id:match("(%d+)$")
         if tail then return tail end
     end
     return nil
+end
+
+-- B-04：校验 series_key 合法性（只允许非空 ASCII 字母/数字/_/- 且 ≤64 字节；含空白/点/斜杠等一律拒回 nil）
+function kbpages.normalizeSeriesKey(key)
+    if type(key) == "number" then
+        if key ~= key or math.abs(key) == math.huge or key < 0 or key ~= math.floor(key) then
+            return nil
+        end
+        return tostring(math.floor(key))
+    end
+    if type(key) ~= "string" or key == "" or #key > 64 then
+        return nil
+    end
+    if not key:match("^[%w_%-]+$") then
+        return nil
+    end
+    return key
+end
+
+function kbpages.opdsSeriesKey(id_or_href)
+    if type(id_or_href) ~= "string" or id_or_href == "" then return nil end
+    local seed = id_or_href
+    if kbgopds and kbgopds.normalizeHref and (seed:match("^https?://") or seed:find("/", 1, true)) then
+        seed = kbgopds.normalizeHref(seed) or seed
+    end
+    if kbgopds and kbgopds.seriesKeyForSeed then
+        return kbgopds.seriesKeyForSeed(seed)
+    end
+    if ok_sha2 and sha2 and sha2.sha256 then
+        local ok, digest = pcall(sha2.sha256, seed)
+        if ok and type(digest) == "string" and #digest >= 12 then
+            return "o" .. digest:sub(1, 12):lower()
+        end
+    end
+    return nil
+end
+
+function kbpages.seriesKeyFor(item, opts)
+    opts = opts or {}
+    if type(item) == "string" or type(item) == "number" then
+        return kbpages.normalizeSeriesKey(item)
+    end
+    if type(item) ~= "table" then return nil end
+    if item.webdav or opts.webdav then return nil end
+    if item.series_key ~= nil and item.series_key ~= "" then
+        return kbpages.normalizeSeriesKey(item.series_key)
+    end
+    if item.generic_opds or opts.generic_opds or item.kind == "nav" then
+        if kbgopds and kbgopds.seriesKeyForEntry then
+            return kbpages.normalizeSeriesKey(kbgopds.seriesKeyForEntry(item, opts))
+        end
+        return nil
+    end
+    return kbpages.normalizeSeriesKey(extract_series_id(item))
 end
 
 local function remember(widget)
@@ -447,6 +506,7 @@ local function capture_view_snapshot()
                     kind = "opds_feed",
                     url = v.url,
                     title = v.title,
+                    nav_item = v.nav_item,
                     scroll = grid_scroll_ratio(w),
                 }
             elseif v.kind == "webdav_home" then
@@ -600,6 +660,7 @@ local function restore_view_stack(plugin, snapshot, idx, parent_grid)
     elseif snap.kind == "opds_feed" and snap.url then
         kbpages.showGenericFeed(plugin, snap.url, {
             title = snap.title,
+            nav_item = snap.nav_item,
             initial_scroll = snap.scroll,
             on_shown = proceed,
         })
@@ -648,11 +709,14 @@ persist_reading_session = function()
         return
     end
     local sid = sess.series_id or extract_series_id(sess.series_item)
+    local skey = sess.series_key or kbpages.seriesKeyFor(sess.series_item, sess)
     sess.series_id = sid
+    sess.series_key = skey
     kbsettings.setReadingSession({
         path = sess.path,
         series_title = sess.series_title,
         series_id = sid,
+        series_key = skey,
         index = sess.index,
         label = sess.label,
         books = sess.books,
@@ -672,13 +736,18 @@ restore_reading_session_for_file = function(file)
     local raw = kbsettings.getReadingSession()
     if not raw or raw.path ~= file then return nil end
     local sid = raw.series_id and tostring(raw.series_id) or nil
+    local skey = kbpages.normalizeSeriesKey(raw.series_key)
+    if not skey and not raw.webdav and not raw.generic_opds and sid and sid:match("^%d+$") then
+        skey = sid
+    end
     local books = raw.books or {}
     local idx = tonumber(raw.index) or 1
     if idx < 1 then idx = 1 elseif idx > #books then idx = #books end
     local sess = {
         series_title = raw.series_title or "",
         series_id = sid,
-        series_item = { id = sid, text = raw.series_title or "" },
+        series_key = skey,
+        series_item = { id = sid or skey, series_key = skey, text = raw.series_title or "", generic_opds = raw.generic_opds and true or nil },
         books = books,
         index = idx,
         book = books[idx],
@@ -762,7 +831,8 @@ refresh_session_books = function(sess, cb)
         sess.books = valid
         sess.index = found_idx
         sess.book = valid[found_idx]
-        sess.series_item = sess.series_item or { id = sess.series_id, text = sess.series_title }
+        sess.series_key = sess.series_key or kbpages.normalizeSeriesKey(sid)
+        sess.series_item = sess.series_item or { id = sess.series_id, series_key = sess.series_key, text = sess.series_title }
         persist_reading_session()
         cb(true)
     end)
@@ -919,9 +989,10 @@ function kbpages.handleEndOfBook(plugin)
     close_builtin_end_dialog()
 
     local next_idx, next_book = next_chapter_info(sess)
+    local sess_skey = sess.series_key or kbpages.seriesKeyFor(sess.series_item, sess)
     local next_title = next_book and chapter_display_title(sess.series_title, next_book.text or _("下一话")) or nil
     local current_title = sess.label or chapter_display_title(sess.series_title, sess.book and sess.book.text)
-    local next_path = next_book and select(2, kbpages.bookPath(sess.series_title, next_book)) or nil
+    local next_path = next_book and kbpages.resolveExistingBookPath(sess.series_title, next_book, sess_skey) or nil
     local next_is_local = next_path and kbpages.isValidLocalFile(next_path) or false
     local title
     if next_book then
@@ -957,6 +1028,7 @@ function kbpages.handleEndOfBook(plugin)
                 series_title = sess.series_title,
                 series_item = sess.series_item,
                 series_id = sess.series_id,
+                series_key = sess_skey,
                 books = sess.books,
                 index = next_idx,
                 book = book,
@@ -974,12 +1046,13 @@ function kbpages.handleEndOfBook(plugin)
                 if not p or not p.ui then return end
                 kbpages.downloadAndOpen(p, sess.series_title, book, {
                     preserve_return = true,
+                    series_key = sess_skey,
                     chapter_context = ctx,
                 })
             end)
         end
-        local next_path_local = select(2, kbpages.bookPath(sess.series_title, next_book))
-        if next_book.download_url or kbpages.isValidLocalFile(next_path_local) then
+        local next_path_local = kbpages.resolveExistingBookPath(sess.series_title, next_book, sess_skey)
+        if next_book.download_url or (next_path_local and kbpages.isValidLocalFile(next_path_local)) then
             proceed(next_book)
         else
             -- 重启后恢复的会话没有带下载地址：联网刷新系列列表后再下载下一话
@@ -1086,9 +1159,205 @@ local function isPathInside(root, path)
     return #path > #prefix and path:sub(1, #prefix) == prefix
 end
 
-function kbpages.seriesDir(title)
+local function truncate_utf8_plain(str, max_bytes)
+    if type(str) ~= "string" then return "" end
+    if #str <= max_bytes then return str end
+    local i, cut = 1, 0
+    while i <= #str do
+        local b = str:byte(i)
+        local len = 1
+        if b >= 0xF0 then len = 4
+        elseif b >= 0xE0 then len = 3
+        elseif b >= 0xC0 then len = 2 end
+        if i + len - 1 > max_bytes then break end
+        cut = i + len - 1
+        i = i + len
+    end
+    return str:sub(1, cut)
+end
+
+local function safe_series_title(title, limit)
+    local s = safe_component(title, "Kavita", limit or 100)
+    local lim = limit or 100
+    if #s > lim then
+        s = truncate_utf8_plain(s, lim)
+        s = s:gsub("^%s+", ""):gsub("[%s%.]+$", "")
+        if s == "" or s == "." or s == ".." then s = "Kavita" end
+        if s:sub(1, 1) == "." then s = "_" .. s:sub(2) end
+    end
+    return s
+end
+
+local function legacy_title_key(title)
+    if not kbsettings.getDownloadDir then return nil end
+    return safe_series_title(title, 100)
+end
+
+function kbpages.legacySeriesDir(title)
     local root = kbsettings.getDownloadDir()
-    return root .. "/" .. safe_component(title, "Kavita", 100)
+    return root .. "/" .. safe_series_title(title, 100)
+end
+
+function kbpages.seriesDir(title, series_key)
+    local root = kbsettings.getDownloadDir()
+    local key = kbpages.normalizeSeriesKey(series_key)
+    if not key then
+        return root .. "/" .. safe_series_title(title, 100)
+    end
+    local suffix = " [id:" .. key .. "]"
+    local title_limit = math.max(16, 100 - #suffix)
+    local safe_title = safe_series_title(title, title_limit)
+    local full = root .. "/" .. safe_title .. suffix
+    if not isPathInside(root, full) then
+        return root .. "/Kavita" .. suffix
+    end
+    return full
+end
+
+local compute_ambiguous_titles
+do
+    local function collect_entries_into(list, buckets, out_ambig)
+        for _, e in ipairs(list or {}) do
+            if type(e) == "table" and e.kind == "series" and e.text then
+                local lk = legacy_title_key(e.text)
+                if lk then
+                    local lkl = lk:lower()
+                    local sk = kbpages.seriesKeyFor(e)
+                    if sk then
+                        buckets[lkl] = buckets[lkl] or {}
+                        buckets[lkl][sk] = true
+                        local count = 0
+                        for _ in pairs(buckets[lkl]) do
+                            count = count + 1
+                            if count >= 2 then
+                                out_ambig[lkl] = true
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    compute_ambiguous_titles = function(extra_entries)
+        local buckets, ambig = {}, {}
+        collect_entries_into(extra_entries, buckets, ambig)
+        if kbpages._home_cache then
+            collect_entries_into(kbpages._home_cache.on_deck, buckets, ambig)
+            collect_entries_into(kbpages._home_cache.recent, buckets, ambig)
+        end
+        for _, cache in pairs(kbpages._lib_cache or {}) do
+            if type(cache) == "table" then
+                collect_entries_into(cache.items, buckets, ambig)
+                collect_entries_into(cache.first, buckets, ambig)
+            end
+        end
+        return ambig, buckets
+    end
+end
+
+-- 判断旧目录 <系列名>/ 是否存在同名歧义（一旦存在歧义，旧目录不归属任一系列、也不允许被删除）
+local function is_title_ambiguous(title, series_key, opts)
+    local key = kbpages.normalizeSeriesKey(series_key)
+    if not key then return false end
+    local lk = legacy_title_key(title)
+    if not lk then return false end
+    local lkl = lk:lower()
+    opts = opts or {}
+    if opts.ambiguous_titles and (opts.ambiguous_titles[lkl] or opts.ambiguous_titles[lk]) then
+        return true
+    end
+    local extra = opts.known_entries
+    if not extra and opts.get_items then
+        local ok, res = pcall(opts.get_items)
+        if ok and type(res) == "table" then extra = res end
+    end
+    local ambig, buckets = compute_ambiguous_titles(extra)
+    if ambig[lkl] then return true end
+    local seen = buckets[lkl]
+    if seen then
+        for sk in pairs(seen) do
+            if sk ~= key then return true end
+        end
+    end
+    -- 磁盘检查：下载根目录中是否已存在同名但不同 [id:<other_key>] 的目录
+    local root = kbsettings.getDownloadDir and kbsettings.getDownloadDir()
+    if root and root ~= "" and lfs.dir and lfs.attributes(root, "mode") == "directory" then
+        local ok, iter, state = pcall(lfs.dir, root)
+        if ok then
+            for name in iter, state do
+                if name ~= "." and name ~= ".." then
+                    local dtitle, did = name:match("^(.*) %[id:([%w_%-]+)%]$")
+                    if dtitle and did and did ~= key then
+                        local suffix = " [id:" .. did .. "]"
+                        local expected = safe_series_title(title, math.max(16, 100 - #suffix))
+                        local dl = dtitle:lower()
+                        if dl == expected:lower() or dl == lkl then
+                            if lfs.attributes(root .. "/" .. name, "mode") == "directory" then
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function is_readable_book_name(name)
+    return name ~= "." and name ~= ".." and name:sub(1, 1) ~= "."
+        and not name:match("%.part$") and not name:match("%.tmp$")
+        and not name:match("%.bak$")
+end
+
+-- 解析系列用于只读统计的目录列表：新目录优先；仅当无同名歧义时才兼容只读旧目录
+local function resolve_readable_series_dirs(title, series_key, opts)
+    local key = kbpages.normalizeSeriesKey(series_key)
+    if not key then
+        local dir = kbpages.seriesDir(title, nil)
+        if lfs.attributes(dir, "mode") == "directory" then
+            return { { dir = dir, legacy = true } }
+        end
+        return {}
+    end
+    local out = {}
+    local new_dir = kbpages.seriesDir(title, key)
+    if lfs.attributes(new_dir, "mode") == "directory" then
+        out[#out + 1] = { dir = new_dir, legacy = false }
+    end
+    local leg_dir = kbpages.legacySeriesDir(title)
+    if leg_dir ~= new_dir and lfs.attributes(leg_dir, "mode") == "directory" then
+        if not is_title_ambiguous(title, key, opts) then
+            out[#out + 1] = { dir = leg_dir, legacy = true }
+        end
+    end
+    return out
+end
+
+-- 只读查找本地已存在且有效的书籍路径（新目录优先；无同名歧义时兼容旧目录）
+function kbpages.resolveExistingBookPath(series_title, book, series_key, opts)
+    if book and book.webdav then
+        local _, p = kbpages.bookPath(series_title, book, nil)
+        if p and kbpages.isValidLocalFile(p) then return p, false end
+        return nil, false
+    end
+    local skey = series_key
+    if skey == nil and type(opts) == "table" and opts.series_key ~= nil then
+        skey = opts.series_key
+    end
+    local key = kbpages.normalizeSeriesKey(skey)
+    local _, new_path = kbpages.bookPath(series_title, book, key)
+    if new_path and kbpages.isValidLocalFile(new_path) then
+        return new_path, false
+    end
+    if key and not is_title_ambiguous(series_title, key, opts) then
+        local _, leg_path = kbpages.bookPath(series_title, book, nil)
+        if leg_path and leg_path ~= new_path and kbpages.isValidLocalFile(leg_path) then
+            return leg_path, true
+        end
+    end
+    return nil, false
 end
 
 -- 文件完整性缓存：{size, modification, ok}；用于过滤旧版下载 bug 留下的截断/损坏文件
@@ -1111,17 +1380,14 @@ function kbpages.isValidLocalFile(path)
     return ok
 end
 
-function kbpages.localCount(title)
-    local dir = kbpages.seriesDir(title)
-    if lfs.attributes(dir, "mode") ~= "directory" then return 0 end
+local function count_valid_in_dir(dir)
+    if not dir or lfs.attributes(dir, "mode") ~= "directory" then return 0 end
     local n = 0
     local ok, iter, state = pcall(lfs.dir, dir)
     if not ok then return 0 end
     for name in iter, state do
         -- 忽略隐藏文件（.DS_Store 等）、临时文件（.part/.tmp）与 replaceFile 备份（.bak），只统计真正可读的本地书
-        if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "."
-            and not name:match("%.part$") and not name:match("%.tmp$")
-            and not name:match("%.bak$") then
+        if is_readable_book_name(name) then
             local full = dir .. "/" .. name
             if lfs.attributes(full, "mode") == "file" and kbpages.isValidLocalFile(full) then
                 n = n + 1
@@ -1131,41 +1397,116 @@ function kbpages.localCount(title)
     return n
 end
 
-function kbpages.deleteLocalSeries(title)
-    local dir = kbpages.seriesDir(title)
-    local root = kbsettings.getDownloadDir()
-    -- 双重边界校验：只允许删除下载根目录下一级的系列目录，绝不允许删到根目录或根目录之外
-    if not isPathInside(root, dir) then return 0 end
-    local rel = dir:sub(#root + 2)
-    if rel == "" or rel:find("/", 1, true) then return 0 end
-    if lfs.attributes(dir, "mode") ~= "directory" then return 0 end
-    local names = {}
-    local ok, iter, state = pcall(lfs.dir, dir)
-    if not ok then return 0 end
-    for name in iter, state do
-        if name ~= "." and name ~= ".." then
-            names[#names + 1] = name
-        end
+function kbpages.localCount(title, series_key, opts)
+    if type(series_key) == "table" then
+        opts = series_key
+        series_key = opts.series_key
     end
-    local removed = 0
-    for _, name in ipairs(names) do
-        local p = dir .. "/" .. name
-        local mode = lfs.attributes(p, "mode")
-        if mode == "file" then
-            if os.remove(p) then removed = removed + 1 end
-        elseif mode == "directory" then
-            local sub = {}
-            local sok, siter, sstate = pcall(lfs.dir, p)
-            if sok then
-                for sname in siter, sstate do
-                    if sname ~= "." and sname ~= ".." then sub[#sub + 1] = sname end
+    local dirs = resolve_readable_series_dirs(title, series_key, opts)
+    if #dirs == 0 then return 0 end
+    if #dirs == 1 then return count_valid_in_dir(dirs[1].dir) end
+    local seen_names = {}
+    local n = 0
+    for _, item in ipairs(dirs) do
+        local ok, iter, state = pcall(lfs.dir, item.dir)
+        if ok then
+            for name in iter, state do
+                if is_readable_book_name(name) and not seen_names[name] then
+                    local full = item.dir .. "/" .. name
+                    if lfs.attributes(full, "mode") == "file" and kbpages.isValidLocalFile(full) then
+                        seen_names[name] = true
+                        n = n + 1
+                    end
                 end
             end
-            for _, sname in ipairs(sub) do os.remove(p .. "/" .. sname) end
-            lfs.rmdir(p)
         end
     end
-    lfs.rmdir(dir)
+    return n
+end
+
+-- 删除指定系列的本地下载：
+-- 1) 仅当 series_key 合法时，才允许递归删除该 key 独占的 `[id:<key>]` 新目录；
+-- 2) 严禁因为删除某个系列就递归删除旧 `<系列名>/` 目录；
+-- 3) 若无同名歧义且传入了明确归属的文件清单（opts.book_filenames / opts.books），
+--    仅对旧目录里匹配的具体文件逐一调用 deleteLocalBook 清理，归属不明的文件一律保留。
+function kbpages.deleteLocalSeries(title, series_key, opts)
+    if type(series_key) == "table" then
+        opts = series_key
+        series_key = opts.series_key
+    end
+    opts = opts or {}
+    local key = kbpages.normalizeSeriesKey(series_key)
+    local root = kbsettings.getDownloadDir()
+    local removed = 0
+
+    if key then
+        local dir = kbpages.seriesDir(title, key)
+        local expected_suffix = " [id:" .. key .. "]"
+        -- 双重边界校验：只允许删除下载根目录下一级且带当前 [id:<key>] 后缀的独占目录
+        if isPathInside(root, dir) then
+            local rel = dir:sub(#root + 2)
+            if rel ~= "" and not rel:find("/", 1, true)
+                and #rel > #expected_suffix and rel:sub(-#expected_suffix) == expected_suffix
+                and lfs.attributes(dir, "mode") == "directory" then
+                local names = {}
+                local ok, iter, state = pcall(lfs.dir, dir)
+                if ok then
+                    for name in iter, state do
+                        if name ~= "." and name ~= ".." then
+                            names[#names + 1] = name
+                        end
+                    end
+                end
+                for _, name in ipairs(names) do
+                    local p = dir .. "/" .. name
+                    local mode = lfs.attributes(p, "mode")
+                    if mode == "file" then
+                        if os.remove(p) then
+                            removed = removed + 1
+                            valid_cache[p] = nil
+                        end
+                    elseif mode == "directory" then
+                        local sub = {}
+                        local sok, siter, sstate = pcall(lfs.dir, p)
+                        if sok then
+                            for sname in siter, sstate do
+                                if sname ~= "." and sname ~= ".." then sub[#sub + 1] = sname end
+                            end
+                        end
+                        for _, sname in ipairs(sub) do os.remove(p .. "/" .. sname) end
+                        lfs.rmdir(p)
+                    end
+                end
+                lfs.rmdir(dir)
+            end
+        end
+    end
+
+    -- 旧目录只做逐文件精确清理（仅无歧义且明确给出书单/文件列表时）
+    local explicit_names = opts.book_filenames
+    if not explicit_names and type(opts.books) == "table" and #opts.books > 0 then
+        explicit_names = {}
+        for _, b in ipairs(opts.books) do
+            local _, leg_p = kbpages.bookPath(title, b, nil)
+            local fname = leg_p and leg_p:match("([^/]+)$")
+            if fname and fname ~= "" then explicit_names[#explicit_names + 1] = fname end
+        end
+    end
+    if explicit_names and #explicit_names > 0 and (not key or not is_title_ambiguous(title, key, opts)) then
+        local leg_dir = kbpages.legacySeriesDir(title)
+        if isPathInside(root, leg_dir) and lfs.attributes(leg_dir, "mode") == "directory" then
+            for _, fname in ipairs(explicit_names) do
+                local safe_f = safe_component(fname, "", 200)
+                if safe_f ~= "" then
+                    local full = leg_dir .. "/" .. safe_f
+                    if kbpages.deleteLocalBook(full) then
+                        removed = removed + 1
+                    end
+                end
+            end
+        end
+    end
+
     return removed
 end
 
@@ -1355,17 +1696,29 @@ function kbpages.countStaleTempFiles()
     return n
 end
 
-function kbpages.confirmDeleteLocal(grid, entries)
-    -- 只统计实际有本地文件的系列：选了 5 本但只有 1 本已下载时，确认框写 1（与 Android 一致）
-    local actual = {}
+function kbpages.confirmDeleteLocal(grid, entries, opts)
+    opts = opts or {}
+    -- 只统计实际可安全删除的系列（带 key 的独占新目录或明确归属文件）；旧目录无明确归属清单时不做整系列误删
+    local actual, legacy_only = {}, {}
     for _, e in ipairs(entries or {}) do
-        if kbpages.localCount(e.text) > 0 then
+        local skey = kbpages.seriesKeyFor(e)
+        local new_count = skey and count_valid_in_dir(kbpages.seriesDir(e.text, skey)) or 0
+        if new_count > 0 then
             actual[#actual + 1] = e
+        elseif kbpages.localCount(e.text, skey, opts) > 0 then
+            legacy_only[#legacy_only + 1] = e
         end
     end
     local n = #actual
     if n == 0 then
-        UIManager:show(InfoMessage:new{ text = _("所选没有已下载文件"), timeout = 3 })
+        if #legacy_only > 0 then
+            UIManager:show(InfoMessage:new{
+                text = _("旧版目录暂不支持从书架整系列删除，请进入系列逐本删除（或前往设置 → 本机存储清理）"),
+                timeout = 4,
+            })
+        else
+            UIManager:show(InfoMessage:new{ text = _("所选没有已下载文件"), timeout = 3 })
+        end
         return
     end
     local dlg
@@ -1377,7 +1730,8 @@ function kbpages.confirmDeleteLocal(grid, entries)
             kbpages._dev_last_confirm = nil
             local total_files, total_series = 0, 0
             for _, e in ipairs(actual) do
-                local c = kbpages.deleteLocalSeries(e.text)
+                local skey = kbpages.seriesKeyFor(e)
+                local c = kbpages.deleteLocalSeries(e.text, skey, opts)
                 if c > 0 then
                     total_series = total_series + 1
                     total_files = total_files + c
@@ -1615,20 +1969,33 @@ kbpages.showProgressToast = show_progress_toast
 ------------------------------------------------------------------------
 
 -- 卷册多选 → 待下载目标（跳过已有有效本地文件）
-function kbpages.collectVolumeDownloadTargets(entries, series_title)
+function kbpages.collectVolumeDownloadTargets(entries, series_title, series_key, opts)
+    if type(series_key) == "table" then
+        opts = series_key
+        series_key = opts.series_key
+    end
+    opts = opts or {}
+    local skey = kbpages.normalizeSeriesKey(series_key or opts.series_key)
     local targets, seen = {}, {}
     local skipped = 0
     local title = series_title or _("系列")
     for _, e in ipairs(entries or {}) do
         if e and e.kind == "book" and e.book and e.book.download_url then
-            local _, computed_path = kbpages.bookPath(title, e.book)
-            local existing = e.local_path and kbpages.isValidLocalFile(e.local_path)
-                or kbpages.isValidLocalFile(computed_path)
+            local target_dir, computed_path = kbpages.bookPath(title, e.book, skey)
+            local existing = (e.local_path and kbpages.isValidLocalFile(e.local_path))
+                or (kbpages.resolveExistingBookPath(title, e.book, skey, opts) ~= nil)
             if existing then
                 skipped = skipped + 1
             elseif not seen[computed_path] then
                 seen[computed_path] = true
-                targets[#targets + 1] = { series_title = title, book = e.book, entry = e, path = computed_path }
+                targets[#targets + 1] = {
+                    series_title = title,
+                    series_key = skey,
+                    book = e.book,
+                    entry = e,
+                    dir = target_dir,
+                    path = computed_path,
+                }
             end
         end
     end
@@ -1637,8 +2004,9 @@ end
 
 -- 系列多选 → 逐个读取系列 OPDS feed，汇总尚未下载的卷册
 -- fetch_feed 可注入（单测用）；返回 targets, skipped, failed_series
-function kbpages.collectSeriesDownloadTargets(series_entries, fetch_feed)
+function kbpages.collectSeriesDownloadTargets(series_entries, fetch_feed, opts)
     fetch_feed = fetch_feed or function(url) return kbopds.fetchFeed(url) end
+    opts = opts or {}
     local targets, seen_paths = {}, {}
     local skipped, failed_series = 0, 0
     for _, e in ipairs(series_entries or {}) do
@@ -1652,14 +2020,21 @@ function kbpages.collectSeriesDownloadTargets(series_entries, fetch_feed)
             else
                 local books = kbopds.parse_feed(feed, "book")
                 local title = e.text or _("系列")
+                local skey = kbpages.seriesKeyFor(e)
                 for _, b in ipairs(books) do
                     if b and b.download_url then
-                        local _, path = kbpages.bookPath(title, b)
-                        if kbpages.isValidLocalFile(path) then
+                        local dir, path = kbpages.bookPath(title, b, skey)
+                        if kbpages.resolveExistingBookPath(title, b, skey, opts) then
                             skipped = skipped + 1
                         elseif not seen_paths[path] then
                             seen_paths[path] = true
-                            targets[#targets + 1] = { series_title = title, book = b, path = path }
+                            targets[#targets + 1] = {
+                                series_title = title,
+                                series_key = skey,
+                                book = b,
+                                dir = dir,
+                                path = path,
+                            }
                         end
                     end
                 end
@@ -1727,7 +2102,7 @@ function kbpages.runBatchDownload(targets, opts)
             if toast.cancelled then cancelled = true; break end
             local book = target.book
             local series_title = target.series_title or _("系列")
-            local dir, path = kbpages.bookPath(series_title, book or {})
+            local dir, path = kbpages.bookPath(series_title, book or {}, target.series_key)
             if target.dir then dir = target.dir end
             if target.path then path = target.path end
             if kbpages.isValidLocalFile(path) then
@@ -1760,7 +2135,7 @@ function kbpages.runBatchDownload(targets, opts)
                 end
                 local ok, err = kbdownload.to_file(book.download_url, path, dir, on_progress)
                 if ok then
-                    local kept, _hash, duplicated = kbdownload.dedupeByHash(path)
+                    local kept, _hash, duplicated = kbdownload.dedupeByHash(path, dir)
                     if duplicated then
                         path = kept or path
                         if dir and dir ~= kbsettings.getDownloadDir() then pcall(lfs.rmdir, dir) end
@@ -1795,8 +2170,8 @@ function kbpages.runBatchDownload(targets, opts)
 end
 
 -- 系列卷册多选：确认后串行下载本机还没有的卷册
-function kbpages.confirmDownloadVolumes(menu, entries, series_title, on_done)
-    local targets, skipped = kbpages.collectVolumeDownloadTargets(entries, series_title)
+function kbpages.confirmDownloadVolumes(menu, entries, series_title, on_done, series_key, opts)
+    local targets, skipped = kbpages.collectVolumeDownloadTargets(entries, series_title, series_key, opts)
     local n = #targets
     if n == 0 then
         UIManager:show(InfoMessage:new{ text = _("所选已全部下载"), timeout = 3 })
@@ -1842,7 +2217,7 @@ function kbpages.confirmDownloadSeries(grid, entries)
     local actual, seen = {}, {}
     for _, e in ipairs(entries or {}) do
         if e and e.kind == "series" and (e.href or e.id) then
-            local key = tostring(e.id or e.href or e.text)
+            local key = kbpages.seriesKeyFor(e) or tostring(e.id or e.href or e.text)
             if not seen[key] then
                 seen[key] = true
                 actual[#actual + 1] = e
@@ -2203,25 +2578,32 @@ function kbpages.localBookProgress(path)
 end
 
 -- 扫描某个系列目录：有效本地书数量 / 大小 / 下载时间 / 最近阅读时间 / 最大阅读进度
-function kbpages.localSeriesStats(title)
+function kbpages.localSeriesStats(title, series_key, opts)
+    if type(series_key) == "table" then
+        opts = series_key
+        series_key = opts.series_key
+    end
     local st = { count = 0, bytes = 0, downloaded_at = 0, read_at = 0, progress = nil }
-    local dir = kbpages.seriesDir(title or "")
-    if lfs.attributes(dir, "mode") ~= "directory" then return st end
-    local ok, iter, state = pcall(lfs.dir, dir)
-    if not ok then return st end
-    for name in iter, state do
-        if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "."
-            and not name:match("%.part$") and not name:match("%.tmp$")
-            and not name:match("%.bak$") then
-            local full = dir .. "/" .. name
-            local attr = lfs.attributes(full)
-            if attr and attr.mode == "file" and kbpages.isValidLocalFile(full) then
-                st.count = st.count + 1
-                st.bytes = st.bytes + (attr.size or 0)
-                if (attr.modification or 0) > st.downloaded_at then st.downloaded_at = attr.modification or 0 end
-                local ratio, read_at = kbpages.localBookProgress(full)
-                if ratio and (not st.progress or ratio > st.progress) then st.progress = ratio end
-                if (read_at or 0) > st.read_at then st.read_at = read_at end
+    local dirs = resolve_readable_series_dirs(title or "", series_key, opts)
+    if #dirs == 0 then return st end
+    local seen_names = {}
+    for _, item in ipairs(dirs) do
+        local ok, iter, state = pcall(lfs.dir, item.dir)
+        if ok then
+            for name in iter, state do
+                if is_readable_book_name(name) and not seen_names[name] then
+                    local full = item.dir .. "/" .. name
+                    local attr = lfs.attributes(full)
+                    if attr and attr.mode == "file" and kbpages.isValidLocalFile(full) then
+                        seen_names[name] = true
+                        st.count = st.count + 1
+                        st.bytes = st.bytes + (attr.size or 0)
+                        if (attr.modification or 0) > st.downloaded_at then st.downloaded_at = attr.modification or 0 end
+                        local ratio, read_at = kbpages.localBookProgress(full)
+                        if ratio and (not st.progress or ratio > st.progress) then st.progress = ratio end
+                        if (read_at or 0) > st.read_at then st.read_at = read_at end
+                    end
+                end
             end
         end
     end
@@ -2250,9 +2632,9 @@ local function remote_series_ratio(e)
 end
 
 -- 给系列条目补充排序/进度展示所需的派生字段（同时刷新 local_count）
-function kbpages.decorateSeriesEntry(e)
+function kbpages.decorateSeriesEntry(e, opts)
     if not e or e.kind ~= "series" then return e end
-    local st = kbpages.localSeriesStats(e.text)
+    local st = kbpages.localSeriesStats(e.text, kbpages.seriesKeyFor(e), opts)
     e.local_count = st.count
     e.local_bytes = st.bytes
     e._downloaded = st.count > 0
@@ -2293,10 +2675,10 @@ function kbpages.decorateBookEntry(e)
 end
 
 -- 供网格/列表刷新时按需读取最新进度（只计算比例）
-function kbpages.seriesReadRatio(e)
+function kbpages.seriesReadRatio(e, opts)
     if not e then return nil end
     local p = remote_series_ratio(e)
-    local st = kbpages.localSeriesStats(e.text)
+    local st = kbpages.localSeriesStats(e.text, kbpages.seriesKeyFor(e), opts)
     if st.progress and (not p or st.progress > p) then p = st.progress end
     return (p and p > 0.004) and p or nil
 end
@@ -2398,14 +2780,18 @@ function kbpages.sortDecorated(list, mode)
 end
 
 -- 统一入口：先 decorate 再排序；kind 为 "series" 或 "book"
-function kbpages.sortEntries(list, mode, kind)
+function kbpages.sortEntries(list, mode, kind, opts)
     local out = {}
+    if kind ~= "book" and not (opts and opts.ambiguous_titles) then
+        local ambig = compute_ambiguous_titles(list)
+        opts = { ambiguous_titles = ambig, known_entries = list }
+    end
     for i, it in ipairs(list or {}) do
         it._orig_idx = i
         if kind == "book" or it.kind == "book" then
             kbpages.decorateBookEntry(it)
         else
-            kbpages.decorateSeriesEntry(it)
+            kbpages.decorateSeriesEntry(it, opts)
         end
         out[i] = it
     end
@@ -2698,7 +3084,7 @@ local function generic_sort_by_group_position(group)
 end
 
 -- 根据当前已加载条目构造系列/卷序上下文（belongs-to-collection + group-position）
-local function build_generic_chapter_context(grid, feed, book, feed_url)
+local function build_generic_chapter_context(grid, feed, book, feed_url, nav_item)
     local entries = {}
     if grid and grid.items then
         for _, item in ipairs(grid.items) do
@@ -2728,10 +3114,23 @@ local function build_generic_chapter_context(grid, feed, book, feed_url)
     end
     local series_title = (collection and collection ~= "") and collection
         or (book.title or book.text or _("OPDS"))
+    local skey = kbgopds.seriesKeyForEntry and kbgopds.seriesKeyForEntry(book, {
+        feed = feed,
+        feed_url = feed_url or (feed and feed.url),
+        nav_item = nav_item,
+        root_url = kbgopds.getRootUrl and kbgopds.getRootUrl(),
+    }) or kbpages.seriesKeyFor(book, { generic_opds = true })
+    skey = kbpages.normalizeSeriesKey(skey)
     return {
         series_title = series_title,
-        series_item = { id = collection or book.id or series_title, text = series_title },
+        series_item = {
+            id = collection or book.id or series_title,
+            series_key = skey,
+            text = series_title,
+            generic_opds = true,
+        },
         series_id = nil,
+        series_key = skey,
         books = group,
         index = idx,
         book = book,
@@ -2771,7 +3170,7 @@ local function show_generic_book_summary(book)
     })
 end
 
-local function show_generic_book_dialog(plugin, grid, book, feed_url, feed)
+local function show_generic_book_dialog(plugin, grid, book, feed_url, feed, nav_item)
     local formats = book.formats or {}
     if #formats == 0 then
         UIManager:show(InfoMessage:new{ text = _("这本书没有可下载的格式"), timeout = 3 })
@@ -2801,8 +3200,11 @@ local function show_generic_book_dialog(plugin, grid, book, feed_url, feed)
         book.mime = fmt.type or ""
         book.download_url = fmt.href
         book.filename = (book.title or book.text or "book") .. "." .. fmt.ext
-        local ctx = build_generic_chapter_context(grid, feed, book, feed_url)
-        kbpages.downloadAndOpen(plugin, ctx.series_title, book, { chapter_context = ctx })
+        local ctx = build_generic_chapter_context(grid, feed, book, feed_url, nav_item)
+        kbpages.downloadAndOpen(plugin, ctx.series_title, book, {
+            series_key = ctx.series_key,
+            chapter_context = ctx,
+        })
     end
     if #formats == 1 then
         choose(formats[1])
@@ -2849,8 +3251,16 @@ local function generic_download_and_open(plugin, series_title, book, opts)
         show_error(_("这本书没有可下载的格式"))
         return
     end
-    local dir, existing_path = kbpages.bookPath(series_title, book)
-    if not opts.force and existing_path and kbpages.isValidLocalFile(existing_path) then
+    local skey = nil
+    if not (book and book.webdav) then
+        skey = opts.series_key
+            or (opts.chapter_context and opts.chapter_context.series_key)
+            or kbpages.seriesKeyFor(book, opts)
+        skey = kbpages.normalizeSeriesKey(skey)
+    end
+    local dir, path = kbpages.bookPath(series_title, book, skey)
+    local existing_path = (not opts.force) and kbpages.resolveExistingBookPath(series_title, book, skey, opts) or nil
+    if existing_path and kbpages.isValidLocalFile(existing_path) then
         logger.info("KavitaBooks: generic OPDS already downloaded, open directly", existing_path)
         kbpages.openLocalFile(plugin, existing_path, opts)
         return
@@ -2899,8 +3309,8 @@ local function generic_download_and_open(plugin, series_title, book, opts)
             show_error(filename_or_err, _("下载失败"))
             return
         end
-        -- FR-26 docHash 去重：本机已有同哈希有效文件时，删除重复下载并复用既有路径。
-        local kept, _hash, duplicated = kbdownload.dedupeByHash(path)
+        -- FR-26 / B-04 docHash 去重：仅限当前系列/目录内，不跨系列目录复用/删除
+        local kept, _hash, duplicated = kbdownload.dedupeByHash(path, dir)
         if duplicated then
             logger.info("KavitaBooks: duplicate docHash, reusing existing file", kept)
             path = kept
@@ -3070,7 +3480,7 @@ showGenericFeed = function(plugin, feed_url, opts)
                 forget(grid)
                 UIManager:close(grid)
             end
-            showGenericFeed(plugin, feed_url, { title = title })
+            showGenericFeed(plugin, feed_url, { title = title, nav_item = opts.nav_item })
         end
 
         local filter_text, filter_cb
@@ -3164,12 +3574,12 @@ showGenericFeed = function(plugin, feed_url, opts)
             item_select_cb = function(g, item)
                 if item.kind == "nav" then
                     if item.href then
-                        showGenericFeed(plugin, item.href, { title = item.text or item.title })
+                        showGenericFeed(plugin, item.href, { title = item.text or item.title, nav_item = item })
                     else
                         show_error(_("缺少目录地址"))
                     end
                 elseif item.kind == "book" then
-                    show_generic_book_dialog(plugin, g, item, feed_url, feed)
+                    show_generic_book_dialog(plugin, g, item, feed_url, feed, opts.nav_item)
                 end
             end,
             item_hold_cb = function(g, item)
@@ -3184,7 +3594,7 @@ showGenericFeed = function(plugin, feed_url, opts)
             end,
         }
         remember(grid)
-        push_view({ kind = "opds_feed", widget = grid, url = feed_url, title = title })
+        push_view({ kind = "opds_feed", widget = grid, url = feed_url, title = title, nav_item = opts.nav_item })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         if opts.initial_scroll and opts.initial_scroll > 0 then
@@ -4313,11 +4723,12 @@ function kbpages.showHome(plugin, opts)
             -- 去重：最近添加里排除已在最近阅读中的系列
             local seen = {}
             for _, it in ipairs(on_deck) do
-                if it.id then seen[tostring(it.id)] = true end
+                local key = kbpages.seriesKeyFor(it) or (it.id and tostring(it.id))
+                if key then seen[key] = true end
             end
             local dedup = {}
             for _, it in ipairs(recent) do
-                local key = it.id and tostring(it.id)
+                local key = kbpages.seriesKeyFor(it) or (it.id and tostring(it.id))
                 if not (key and seen[key]) then
                     if key then seen[key] = true end
                     dedup[#dedup + 1] = it
@@ -4352,7 +4763,14 @@ function kbpages.showHome(plugin, opts)
             subtitle = subtitle .. " · " .. base.source
         end
 
+        local home_ambig = compute_ambiguous_titles(items)
         local grid
+        local function home_stat_opts()
+            return {
+                ambiguous_titles = home_ambig,
+                get_items = function() return grid and grid.items or items end,
+            }
+        end
         local function reopen()
             if grid and not grid._closing then
                 forget(grid)
@@ -4393,14 +4811,18 @@ function kbpages.showHome(plugin, opts)
                 end
                 return ""
             end,
-            local_count_cb = function(entry) return kbpages.localCount(entry.text) end,
-            read_progress_cb = function(entry) return kbpages.seriesReadRatio(entry) end,
+            local_count_cb = function(entry)
+                return kbpages.localCount(entry.text, kbpages.seriesKeyFor(entry), home_stat_opts())
+            end,
+            read_progress_cb = function(entry)
+                return kbpages.seriesReadRatio(entry, home_stat_opts())
+            end,
             is_selectable_cb = function(entry) return entry and entry.kind == "series" end,
             download_candidate_cb = function(entry) return entry and entry.kind == "series" end,
             download_local_cb = function(g, entries) kbpages.confirmDownloadSeries(g, entries) end,
-            delete_local_cb = function(g, entries) kbpages.confirmDeleteLocal(g, entries) end,
+            delete_local_cb = function(g, entries) kbpages.confirmDeleteLocal(g, entries, home_stat_opts()) end,
             item_select_cb = function(g, item, cell)
-                kbpages.onHomeSelect(plugin, g, item, cell)
+                kbpages.onHomeSelect(plugin, g, item, cell, home_stat_opts())
             end,
             item_hold_cb = function(g, item)
                 kbpages.showSeriesSummary(item, function()
@@ -4427,11 +4849,16 @@ function kbpages.showHome(plugin, opts)
     end)
 end
 
-function kbpages.onHomeSelect(plugin, grid, item, cell)
+function kbpages.onHomeSelect(plugin, grid, item, cell, stat_opts)
     if item.kind == "library" then
         kbpages.showLibrary(plugin, grid, item, grid.library_list)
     elseif item.kind == "series" then
-        kbpages.openSeries(plugin, item, { grid = grid, cell = cell, entry = item })
+        local open_opts = { grid = grid, cell = cell, entry = item }
+        if type(stat_opts) == "table" then
+            open_opts.ambiguous_titles = stat_opts.ambiguous_titles
+            open_opts.get_items = stat_opts.get_items
+        end
+        kbpages.openSeries(plugin, item, open_opts)
     end
 end
 
@@ -5056,8 +5483,16 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                 UIManager:close(g or grid)
             end,
             close_cb = function(g) forget(g) end,
-            local_count_cb = function(entry) return kbpages.localCount(entry.text) end,
-            read_progress_cb = function(entry) return kbpages.seriesReadRatio(entry) end,
+            local_count_cb = function(entry)
+                return kbpages.localCount(entry.text, kbpages.seriesKeyFor(entry), {
+                    get_items = function() return grid and grid.items end,
+                })
+            end,
+            read_progress_cb = function(entry)
+                return kbpages.seriesReadRatio(entry, {
+                    get_items = function() return grid and grid.items end,
+                })
+            end,
             meta_text_cb = function(e)
                 if e.author and e.author ~= "" then return e.author end
                 if e.pages then return T(_("%1 页"), tostring(e.pages)) end
@@ -5066,9 +5501,18 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
             is_selectable_cb = function(entry) return entry and entry.kind == "series" end,
             download_candidate_cb = function(entry) return entry and entry.kind == "series" end,
             download_local_cb = function(g, entries) kbpages.confirmDownloadSeries(g, entries) end,
-            delete_local_cb = function(g, entries) kbpages.confirmDeleteLocal(g, entries) end,
+            delete_local_cb = function(g, entries)
+                kbpages.confirmDeleteLocal(g, entries, {
+                    get_items = function() return g and g.items end,
+                })
+            end,
             item_select_cb = function(g, item, cell)
-                kbpages.openSeries(plugin, item, { grid = g, cell = cell, entry = item })
+                kbpages.openSeries(plugin, item, {
+                    grid = g,
+                    cell = cell,
+                    entry = item,
+                    get_items = function() return g and g.items end,
+                })
             end,
             item_hold_cb = function(g, item)
                 kbpages.showSeriesSummary(item, function()
@@ -5177,13 +5621,17 @@ function kbpages.openSeries(plugin, series_item, opts)
             return
         end
         local title = series_item.text or _("系列")
+        local skey = kbpages.seriesKeyFor(series_item, opts)
         if #valid == 1 then
             -- 单本系列：点封面直接下载并打开
             local nav_opts = {}
             for k, v in pairs(opts or {}) do nav_opts[k] = v end
+            nav_opts.series_key = skey
             nav_opts.chapter_context = {
                 series_title = title,
                 series_item = series_item,
+                series_id = extract_series_id(series_item),
+                series_key = skey,
                 books = valid,
                 index = 1,
                 book = valid[1],
@@ -5241,6 +5689,7 @@ end
 
 function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     opts = opts or {}
+    local skey = kbpages.seriesKeyFor(series_item, opts)
     local sort_context = "series"
     local sort_options = SERIES_SORTS
     local sort_mode = kbsettings.getSortMode(sort_context)
@@ -5256,7 +5705,9 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     -- 先构造条目（含本地路径），再按统一排序器排序（默认智能排序：继续阅读置顶 + 已下载/已读优先）
     local entries = {}
     for i, b in ipairs(books) do
-        local _, bpath = kbpages.bookPath(title, b)
+        local _, target_path = kbpages.bookPath(title, b, skey)
+        local existing_path = kbpages.resolveExistingBookPath(title, b, skey, opts)
+        local bpath = existing_path or target_path
         local entry = {
             kind = "book",
             text = display_title(b.text),
@@ -5264,6 +5715,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
             series_index = i,
             bold = b.is_continue or nil,
             local_path = bpath,
+            _target_path = target_path,
             cover = b.cover,
             cover_url = b.cover,
         }
@@ -5278,6 +5730,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
             series_title = title,
             series_item = series_item,
             series_id = extract_series_id(series_item),
+            series_key = skey,
             books = books,
             index = entry.series_index,
             book = entry.book,
@@ -5286,6 +5739,12 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     end
 
     local function refresh_entry(entry)
+        local existing_path = kbpages.resolveExistingBookPath(title, entry.book, skey, opts)
+        if existing_path then
+            entry.local_path = existing_path
+        elseif entry._target_path then
+            entry.local_path = entry._target_path
+        end
         local is_local = kbpages.isValidLocalFile(entry.local_path)
         entry.book._is_local = is_local
         entry.local_count = is_local and 1 or 0
@@ -5305,6 +5764,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         e.callback = function()
             kbpages.downloadAndOpen(plugin, title, e.book, {
                 grid = opts.grid, cell = opts.cell, entry = opts.entry,
+                series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
                 book_entry = e,
                 chapter_context = chapter_context_for(e),
             })
@@ -5365,7 +5825,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                     m:refreshRows()
                 end
                 refresh_parent_grid()
-            end)
+            end, skey, opts)
         end
         menu.sel_delete_cb = function(m)
             local sel = {}
@@ -5416,6 +5876,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                             UIManager:close(dialog)
                             kbpages.downloadAndOpen(plugin, title, item.book, {
                                 grid = opts.grid, cell = opts.cell, entry = opts.entry,
+                                series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
                                 book_entry = item, chapter_context = chapter_context_for(item),
                             })
                         end,
@@ -5428,6 +5889,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                             UIManager:close(dialog)
                             kbpages.downloadAndOpen(plugin, title, item.book, {
                                 force = true, grid = opts.grid, cell = opts.cell, entry = opts.entry,
+                                series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
                                 book_entry = item, chapter_context = chapter_context_for(item),
                             })
                         end,
@@ -5503,7 +5965,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                 for _, e in ipairs(entries) do refresh_entry(e) end
                 if g and g.refreshLocalStatus then g:refreshLocalStatus() end
                 refresh_parent_grid()
-            end)
+            end, skey, opts)
         end,
         local_count_cb = function(e)
             if e.kind == "book" then
@@ -5528,6 +5990,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         item_select_cb = function(g, item, cell)
             kbpages.downloadAndOpen(plugin, title, item.book, {
                 grid = opts.grid, cell = opts.cell, entry = opts.entry,
+                series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
                 book_entry = item, book_cell = cell, book_grid = g,
                 chapter_context = chapter_context_for(item),
             })
@@ -5565,7 +6028,13 @@ end
 ------------------------------------------------------------------------
 -- 下载并打开
 ------------------------------------------------------------------------
-function kbpages.bookPath(series_title, book)
+function kbpages.bookPath(series_title, book, series_key)
+    local skey = series_key
+    if type(skey) == "table" then
+        skey = skey.series_key
+    elseif skey == nil and type(book) == "table" and book.series_key ~= nil then
+        skey = book.series_key
+    end
     if book and book.webdav then
         local root = kbsettings.getDownloadDir()
         local dir = root
@@ -5588,7 +6057,7 @@ function kbpages.bookPath(series_title, book)
         return dir, dir .. "/" .. fname
     end
     if book and book.generic_opds then
-        local dir = kbpages.seriesDir(series_title)
+        local dir = kbpages.seriesDir(series_title, skey)
         local ext = tostring(book.ext or book.format or "epub"):lower():gsub("[^%w]", "")
         if ext == "" then ext = "epub" end
         local raw = book.filename
@@ -5596,10 +6065,10 @@ function kbpages.bookPath(series_title, book)
             raw = (book.title or book.text or "book") .. "." .. ext
         end
         local fname = kbdownload.sanitizeFilename(raw, ext)
+        if fname:match("%.part$") or fname:match("%.tmp$") then fname = fname .. "_" end
         return dir, dir .. "/" .. fname
     end
-    local root = kbsettings.getDownloadDir()
-    local safe_series = safe_component(series_title, "Kavita", 100)
+    local dir = kbpages.seriesDir(series_title, skey)
     local fname = book and book.filename
     if not fname or fname == "" then
         local ext = (book and book.format or "epub"):lower()
@@ -5612,7 +6081,6 @@ function kbpages.bookPath(series_title, book)
     if safe_fname:match("%.part$") or safe_fname:match("%.tmp$") then
         safe_fname = safe_fname .. "_"
     end
-    local dir = root .. "/" .. safe_series
     return dir, dir .. "/" .. safe_fname
 end
 
@@ -5621,17 +6089,24 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
     if book and (book.generic_opds or book.webdav) and kbpages.downloadGenericBook then
         return kbpages.downloadGenericBook(plugin, series_title, book, opts)
     end
-    local dir, path = kbpages.bookPath(series_title, book)
+    local skey = opts.series_key
+        or (opts.chapter_context and opts.chapter_context.series_key)
+        or kbpages.seriesKeyFor(opts.entry or book, opts)
+    skey = kbpages.normalizeSeriesKey(skey)
+    local dir, path = kbpages.bookPath(series_title, book, skey)
 
-    if util.pathExists(path) and not opts.force then
-        if kbpages.isValidLocalFile(path) then
-            logger.info("KavitaBooks: already downloaded, open directly", path)
-            kbpages.openLocalFile(plugin, path, opts)
+    if not opts.force then
+        local existing = kbpages.resolveExistingBookPath(series_title, book, skey, opts)
+        if existing then
+            logger.info("KavitaBooks: already downloaded, open directly", existing)
+            kbpages.openLocalFile(plugin, existing, opts)
             return
         end
-        -- 旧版本下载收尾 bug 留下的截断文件：删掉重新下载
-        logger.warn("KavitaBooks: local file invalid, re-download", path)
-        os.remove(path)
+        if util.pathExists(path) then
+            -- 旧版本下载收尾 bug 留下的截断文件：删掉重新下载
+            logger.warn("KavitaBooks: local file invalid, re-download", path)
+            os.remove(path)
+        end
     end
 
     NetworkMgr:runWhenConnected(function()
@@ -5711,8 +6186,8 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
             show_error(err, _("下载失败"))
             return
         end
-        -- FR-26 docHash 去重：本机已有同哈希有效文件时，删除重复下载并复用既有路径。
-        local kept, _hash, duplicated = kbdownload.dedupeByHash(path)
+        -- FR-26 / B-04 docHash 去重：仅限当前系列目录内，不跨系列目录复用/删除
+        local kept, _hash, duplicated = kbdownload.dedupeByHash(path, dir)
         if duplicated then
             logger.info("KavitaBooks: duplicate docHash, reusing existing file", kept)
             path = kept
@@ -5722,6 +6197,7 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
         if opts.book_entry then
             if cell then cell:setLocalCount(1) end
             opts.book_entry._is_local = true
+            opts.book_entry.local_path = path
             if opts.book_grid and opts.book_grid.refreshLocalStatus then
                 opts.book_grid:refreshLocalStatus()
             end
@@ -5729,7 +6205,7 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
                 grid:refreshLocalStatus()
             end
         elseif cell then
-            cell:setLocalCount(kbpages.localCount(series_title))
+            cell:setLocalCount(kbpages.localCount(series_title, skey, opts))
         elseif grid and grid.refreshLocalStatus then
             grid:refreshLocalStatus()
         end
@@ -5746,6 +6222,7 @@ function kbpages.openLocalFile(plugin, path, opts)
             series_title = ctx.series_title,
             series_item = ctx.series_item,
             series_id = ctx.series_id or extract_series_id(ctx.series_item),
+            series_key = ctx.series_key or kbpages.seriesKeyFor(ctx.series_item, ctx),
             books = ctx.books or {},
             index = tonumber(ctx.index),
             book = ctx.book,

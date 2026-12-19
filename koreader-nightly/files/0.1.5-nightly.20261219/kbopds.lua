@@ -244,6 +244,21 @@ function kbopds.parse_summary(summary)
     return nil, summary
 end
 
+-- 从 Kavita OPDS 条目提取稳定数字系列 ID（用于本地目录隔离）
+local function extract_kavita_series_key(id, href)
+    if type(href) == "string" then
+        local k = href:match("/series/(%d+)") or href:match("[?&]seriesId=(%d+)") or href:match("/(%d+)/?$")
+        if k then return k end
+    end
+    if type(id) == "number" then return tostring(id) end
+    if type(id) == "string" then
+        if id:match("^%d+$") then return id end
+        local k = id:match("/series/(%d+)") or id:match("/(%d+)$") or id:match("(%d+)$")
+        if k then return k end
+    end
+    return nil
+end
+
 local function normalize_entry(entry, kind)
     local item = {
         kind = kind,
@@ -259,6 +274,7 @@ local function normalize_entry(entry, kind)
     elseif kind == "series" then
         item.text = clean_text(raw_title)
         item.raw_title = item.text
+        item.series_key = extract_kavita_series_key(item.id, item.href)
         item.author = get_author(entry)
         item.labels = get_labels(entry)
         local _, desc = kbopds.parse_summary(entry.summary)

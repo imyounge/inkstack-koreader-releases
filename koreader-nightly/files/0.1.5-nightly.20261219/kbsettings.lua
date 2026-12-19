@@ -621,11 +621,19 @@ function kbsettings.setReadingSession(sess)
         get():flush()
         return
     end
+    local skey
+    if type(sess.series_key) == "string" or type(sess.series_key) == "number" then
+        local s = tostring(sess.series_key)
+        if #s <= 64 and s:match("^[%w_%-]+$") then
+            skey = s
+        end
+    end
     local clean = {
         path = sess.path:sub(1, 1024),
         series_title = type(sess.series_title) == "string" and sess.series_title:sub(1, 512) or "",
         series_id = (type(sess.series_id) == "string" or type(sess.series_id) == "number")
             and tostring(sess.series_id):sub(1, 64) or nil,
+        series_key = skey,
         index = tonumber(sess.index) or 1,
         label = type(sess.label) == "string" and sess.label:sub(1, 512) or "",
         books = books,

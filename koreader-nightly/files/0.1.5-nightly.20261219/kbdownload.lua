@@ -74,13 +74,18 @@ function kbdownload.is_valid_file(path, ext)
 end
 
 -- 扫描下载目录内有效书籍的 docHash（partialMD5）→ 路径映射；忽略临时 / 隐藏 / sidecar / .bak 备份文件。
--- 两层目录（与本机书籍枚举口径一致）；只走本机文件系统，不发起网络请求。
-function kbdownload.scanDirHashes(dir)
+-- opts（可选）：{ max_depth = 0|1, exclude_path = "..." }；默认扫描下载根目录两层（与本机书籍枚举口径一致）。
+function kbdownload.scanDirHashes(dir, opts)
     local map = {}
     local root = dir or kbsettings.getDownloadDir()
     if type(root) ~= "string" or root == "" then return map end
     if lfs.attributes(root, "mode") ~= "directory" then return map end
+    opts = opts or {}
+    local max_depth = opts.max_depth
+    if max_depth == nil then max_depth = 1 end
+    local exclude_path = opts.exclude_path
     local function consider(path)
+        if exclude_path and path == exclude_path then return end
         local ok, valid = pcall(kbdownload.is_valid_file, path)
         if not ok or not valid then return end
         local ok_h, hash = pcall(util.partialMD5, path)
@@ -100,7 +105,7 @@ function kbdownload.scanDirHashes(dir)
                 if attr then
                     if attr.mode == "file" then
                         consider(full)
-                    elseif attr.mode == "directory" and depth < 1 then
+                    elseif attr.mode == "directory" and depth < max_depth then
                         walk(full, depth + 1)
                     end
                 end
@@ -111,13 +116,26 @@ function kbdownload.scanDirHashes(dir)
     return map
 end
 
--- FR-26 docHash 去重：下载完成后若本机已有其它同哈希的有效文件，删除刚下载的重复文件，
+-- FR-26 / B-04 docHash 去重：下载完成后若本机已有其它同哈希的有效文件，删除刚下载的重复文件，
 -- 复用既有路径打开/共用进度。返回 kept_path, hash, duplicated(bool)；无法计算哈希时原样返回。
-function kbdownload.dedupeByHash(new_path)
+-- scope_dir（可选）：传入时仅在该系列目录内去重，不跨系列目录复用或删除；不传维持扫描下载根旧行为。
+function kbdownload.dedupeByHash(new_path, scope_dir)
     local ok, hash = pcall(util.partialMD5, new_path)
     if not ok or type(hash) ~= "string" or hash == "" then return new_path, nil, false end
     hash = hash:lower()
-    local map = kbdownload.scanDirHashes()
+    if scope_dir ~= nil then
+        if type(scope_dir) ~= "string" or scope_dir == "" then
+            return new_path, hash, false
+        end
+        local map = kbdownload.scanDirHashes(scope_dir, { max_depth = 0, exclude_path = new_path })
+        local existing = map[hash]
+        if existing and existing ~= new_path then
+            util.removeFile(new_path)
+            return existing, hash, true
+        end
+        return new_path, hash, false
+    end
+    local map = kbdownload.scanDirHashes(nil, { exclude_path = new_path })
     local existing = map[hash]
     if existing and existing ~= new_path then
         util.removeFile(new_path)

@@ -11,6 +11,7 @@ local _ = require("kbi18n")._
 local socketutil = require("socketutil")
 local url = require("socket.url")
 local mime = require("mime")
+local ok_sha2, sha2 = pcall(require, "ffi/sha2")
 
 local KBClient = require("kbclient")
 local KBCookieJar = require("kbcookie")
@@ -259,6 +260,100 @@ local function isSubsectionRel(rel)
     return false
 end
 
+local function isCollectionRel(rel)
+    rel = normalizeRel(rel)
+    if rel == "collection" or rel == "http://opds-spec.org/collection" or endsWith(rel, "/collection") then
+        return true
+    end
+    return false
+end
+
+-- 规范化 OPDS href：去 userinfo/fragment、小写 scheme/host、剥离默认端口与尾斜杠
+function kbgopds.normalizeHref(raw_url)
+    if type(raw_url) ~= "string" then return nil end
+    local s = raw_url:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then return nil end
+    s = s:gsub("#.*$", "")
+    local parsed = url.parse(s)
+    if parsed and parsed.scheme and parsed.host then
+        local scheme = parsed.scheme:lower()
+        local host = parsed.host:lower()
+        local port = tonumber(parsed.port)
+        if (scheme == "http" and port == 80) or (scheme == "https" and port == 443) then
+            port = nil
+        end
+        local path = parsed.path or "/"
+        path = path:gsub("//+", "/")
+        if path == "" then path = "/" end
+        if #path > 1 then path = path:gsub("/+$", "") end
+        local out = scheme .. "://" .. host
+        if port then out = out .. ":" .. tostring(port) end
+        out = out .. path
+        if parsed.query and parsed.query ~= "" then
+            out = out .. "?" .. parsed.query
+        end
+        return out
+    end
+    if s == "" then return nil end
+    if #s > 1 then s = s:gsub("/+$", "") end
+    return s
+end
+
+-- 通用 OPDS 系列 key：o + sha256(seed) 前 12 位小写 hex
+function kbgopds.seriesKeyForSeed(seed)
+    if type(seed) ~= "string" or seed == "" then return nil end
+    if not ok_sha2 or not sha2 or not sha2.sha256 then return nil end
+    local ok, digest = pcall(sha2.sha256, seed)
+    if not ok or type(digest) ~= "string" or #digest < 12 then return nil end
+    return "o" .. digest:sub(1, 12):lower()
+end
+
+function kbgopds.seriesKeyForEntry(entry, ctx)
+    if type(entry) ~= "table" then return nil end
+    if type(entry.series_key) == "string" and entry.series_key:match("^o[0-9a-f]+$") then
+        return entry.series_key
+    end
+    ctx = ctx or {}
+    -- 1) nav / 系列条目自身：优先稳定条目 id，其次规范化 href
+    if entry.kind == "nav" or (entry.kind ~= "book" and (entry.xml_id or entry.href)) then
+        local seed = (type(entry.xml_id) == "string" and entry.xml_id ~= "" and entry.xml_id)
+            or (type(entry.id) == "string" and entry.id ~= "" and entry.id ~= entry.text and entry.id ~= entry.title and entry.id)
+            or kbgopds.normalizeHref(entry.href or entry.url)
+        return kbgopds.seriesKeyForSeed(seed)
+    end
+    -- 2) book 条目：优先 rel="collection" 链接
+    if type(entry.collection_href) == "string" and entry.collection_href ~= "" then
+        return kbgopds.seriesKeyForSeed(kbgopds.normalizeHref(entry.collection_href))
+    end
+    -- 3) belongs-to-collection 系列：匹配所在系列 nav/feed 上下文优先，否则以规范化 OPDS 源隔离
+    if type(entry.collection) == "string" and entry.collection ~= "" then
+        local nav = ctx.nav_item
+        local feed = ctx.feed
+        local col = entry.collection
+        if nav and (nav.text == col or nav.title == col) then
+            local k = kbgopds.seriesKeyForEntry(nav)
+            if k then return k end
+        end
+        if feed and feed.title == col then
+            local fseed = (type(feed.xml_id) == "string" and feed.xml_id ~= "" and feed.xml_id)
+                or kbgopds.normalizeHref(feed.url or ctx.feed_url)
+            local k = kbgopds.seriesKeyForSeed(fseed)
+            if k then return k end
+        end
+        local base = kbgopds.normalizeHref(ctx.root_url or kbgopds.getRootUrl()
+            or (feed and feed.url) or ctx.feed_url or entry._gopds_feed_url)
+        if base then
+            return kbgopds.seriesKeyForSeed(base .. "#collection:" .. col)
+        end
+        return kbgopds.seriesKeyForSeed("collection:" .. col)
+    end
+    -- 4) 无 collection 单本书：使用条目稳定 id 或规范化下载地址
+    local seed = (type(entry.xml_id) == "string" and entry.xml_id ~= "" and entry.xml_id)
+        or (type(entry.id) == "string" and entry.id ~= "" and entry.id ~= entry.text and entry.id ~= entry.title and entry.id)
+        or kbgopds.normalizeHref(entry.download_url or entry.href)
+    return kbgopds.seriesKeyForSeed(seed)
+end
+
 local function coverPriority(rel)
     rel = normalizeRel(rel)
     if rel == "http://opds-spec.org/image/thumbnail" or rel == "thumbnail" then return 1 end
@@ -318,10 +413,12 @@ end
 local function normalizeFeed(doc, request_url)
     local title_node = kbxml.child(doc, "title")
     local feed_title = title_node and kbxml.text(title_node) or ""
+    local feed_xml_id = kbxml.text(kbxml.child(doc, "id") or {}) or ""
     local feed = {
         url = request_url,
         title = feed_title,
-        id = kbxml.text(kbxml.child(doc, "id") or {}) or nil,
+        id = feed_xml_id ~= "" and feed_xml_id or nil,
+        xml_id = feed_xml_id ~= "" and feed_xml_id or nil,
         entries = {},
         total = tonumber(kbxml.text(kbxml.child(doc, "totalresults") or {})),
         start_index = tonumber(kbxml.text(kbxml.child(doc, "startindex") or {})),
@@ -350,6 +447,7 @@ local function normalizeFeed(doc, request_url)
         local summary_node = kbxml.child(entry, "summary") or kbxml.child(entry, "content")
         local summary = summary_node and kbxml.text(summary_node) or ""
         local subsection_href
+        local collection_href
         local cover_href, cover_priority = nil, 99
         local acq_links = {}
         for _, link in ipairs(kbxml.children(entry, "link")) do
@@ -362,6 +460,8 @@ local function normalizeFeed(doc, request_url)
                         type = kbxml.attr(link, "type") or "",
                         title = kbxml.attr(link, "title") or "",
                     }
+                elseif isCollectionRel(rel) and not collection_href then
+                    collection_href = href
                 elseif isSubsectionRel(rel) and not subsection_href then
                     subsection_href = href
                 end
@@ -401,11 +501,13 @@ local function normalizeFeed(doc, request_url)
             end
             local author, author_known = extractAuthors(entry)
             local collection, group_position = extractCollection(entry)
+            local xml_id = id ~= "" and id or nil
             local key = id ~= "" and id or (default_fmt and default_fmt.href) or cover_href or title
             local book = {
                 kind = "book",
                 generic_opds = true,
                 id = id ~= "" and id or key,
+                xml_id = xml_id,
                 key = key,
                 text = title,
                 raw_title = title,
@@ -415,6 +517,7 @@ local function normalizeFeed(doc, request_url)
                 summary = summary ~= "" and summary or nil,
                 cover = cover_href,
                 collection = collection,
+                collection_href = collection_href,
                 group_position = group_position,
                 formats = formats,
                 format = default_fmt and default_fmt.ext:upper() or nil,
@@ -424,11 +527,16 @@ local function normalizeFeed(doc, request_url)
                 filename = default_fmt and (title .. "." .. default_fmt.ext) or title,
                 updated = kbxml.text(kbxml.child(entry, "updated") or {}) ~= "" and kbxml.text(kbxml.child(entry, "updated")) or nil,
             }
+            if collection_href or not (collection and collection ~= "") then
+                book.series_key = kbgopds.seriesKeyForEntry(book)
+            end
             feed.entries[#feed.entries + 1] = book
         elseif subsection_href then
+            local xml_id = id ~= "" and id or nil
             local nav = {
                 kind = "nav",
                 id = id ~= "" and id or subsection_href,
+                xml_id = xml_id,
                 key = id ~= "" and id or subsection_href,
                 text = title,
                 title = title,
@@ -437,6 +545,7 @@ local function normalizeFeed(doc, request_url)
                 cover = cover_href,
                 updated = kbxml.text(kbxml.child(entry, "updated") or {}) ~= "" and kbxml.text(kbxml.child(entry, "updated")) or nil,
             }
+            nav.series_key = kbgopds.seriesKeyForEntry(nav)
             feed.entries[#feed.entries + 1] = nav
         end
     end

@@ -184,6 +184,7 @@ local function to_series_item(dto)
         kind = "series",
         source = "rest",
         id = tostring(num_id),
+        series_key = tostring(num_id),
         text = tostring(name),
         raw_title = tostring(name),
         href = kbopds.series_url(num_id),

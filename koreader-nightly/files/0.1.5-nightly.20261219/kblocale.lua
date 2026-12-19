@@ -518,5 +518,6 @@ local M = {
     ["更新通道：%1"] = "Update channel: %1",
     ["切换"] = "Switch",
     ["Nightly 尝鲜版跟随 main 分支自动构建，可能不稳定或包含未完成改动。\n\n请注意：\n1. 切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；\n2. 下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；\n3. 想立即回到当前稳定版，需要手动用稳定版 zip 重装插件（覆盖插件目录后重启 KOReader）；插件设置、阅读进度与已下载书籍不受影响。\n\n切换到 Nightly 尝鲜通道？"] = "Nightly builds follow the main branch and are built automatically; they may be unstable or contain unfinished changes.\n\nPlease note:\n1. Switching back to Stable does not downgrade: the current Nightly build has a higher version code than Stable, so the plugin will not install an older Stable build and keeps the current Nightly build.\n2. After the next Stable release is published, Check for updates will prompt you to update to it (it only prompts; nothing is installed automatically).\n3. To return to the current Stable release right away, reinstall the plugin manually from the Stable zip (overwrite the plugin folder, then restart KOReader); plugin settings, reading progress and downloaded books are unaffected.\n\nSwitch to the Nightly channel?",
+    ["旧版目录暂不支持从书架整系列删除，请进入系列逐本删除（或前往设置 → 本机存储清理）"] = "Legacy folders cannot be deleted as a whole from the bookshelf; open the series to delete individual books (or clear all in Settings → Local storage)",
 }
 return M
