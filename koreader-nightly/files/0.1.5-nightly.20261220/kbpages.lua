@@ -2477,12 +2477,30 @@ function kbpages.openBookshelf(plugin)
     end
 
     if not kbsettings.isConfigured() then
-        local msg
-        if book_type == "opds" or book_type == "webdav" then
-            msg = T(_("请先在设置 → 书源与进度源 中完成「%1」连接配置"), kbsettings.getBookSourceLabel())
-        else
-            msg = _("请先填写 Kavita 服务器地址和 API Key")
+        -- OBS-01 / OPT-01：全新首开（三种书源均未完成配置）直接用对应书源表单作为首层弹窗，
+        -- 标题即下一步指引；保存成功后进入书架。已有任一有效书源配置（如切换书源后未填完）保持原设置入口。
+        if not kbsettings.hasAnyConfiguredSource() then
+            local first_title
+            if book_type == "opds" then
+                first_title = _("先填通用 OPDS 书源连接")
+            elseif book_type == "webdav" then
+                first_title = _("先填 WebDAV 书源连接")
+            else
+                first_title = _("先填 Kavita 服务器地址和 API Key")
+            end
+            plugin:showBookSourceFieldsDialog(book_type, nil, {
+                title = first_title,
+                first_setup = true,
+                on_saved = function()
+                    kbpages.openBookshelf(plugin)
+                end,
+                on_cancel = function()
+                    plugin:showSettingsDialog()
+                end,
+            })
+            return
         end
+        local msg = T(_("请先在设置 → 书库来源与进度同步 中完成「%1」连接配置"), kbsettings.getBookSourceLabel())
         UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
         plugin:showSettingsDialog(function()
             kbpages.openBookshelf(plugin)

@@ -380,8 +380,12 @@ function kbsettings.isValidDownloadDir(dir)
     return true
 end
 
+function kbsettings.getDefaultDownloadDir()
+    return DataStorage:getDataDir() .. "/kavita"
+end
+
 function kbsettings.getDownloadDir()
-    local default_dir = DataStorage:getDataDir() .. "/kavita"
+    local default_dir = kbsettings.getDefaultDownloadDir()
     local d = trim(get():readSetting("download_dir"))
     if d == "" then return default_dir end
     d = d:gsub("/+$", "")
@@ -403,6 +407,14 @@ function kbsettings.isConfigured()
         return kbsettings.getWebdavUrl() ~= ""
     end
     return kbsettings.getServer() ~= "" and kbsettings.getApiKey() ~= ""
+end
+
+-- 是否已存在任一有效书源配置（三种书源任一完成）；用于区分「全新首开」与「切换书源后未填完」
+function kbsettings.hasAnyConfiguredSource()
+    if kbsettings.getServer() ~= "" and kbsettings.getApiKey() ~= "" then return true end
+    if kbsettings.getOpdsUrl() ~= "" then return true end
+    if kbsettings.getWebdavUrl() ~= "" then return true end
+    return false
 end
 
 -- 可选 Kavita REST API 增强（默认开启：自动探测，失败静默回退 OPDS）

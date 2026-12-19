@@ -117,6 +117,18 @@ local function default_validator(path)
     return valid == true
 end
 
+-- 解析一级系列目录名末尾的 B-04 隔离后缀（新格式 " [id-<key>]"，兼容历史 " [id:<key>]"）。
+-- 返回：干净标题, series_key, 分隔符（"-" 或 ":"）；无后缀时原样返回标题，后两项为 nil。
+-- 用贪婪前缀并锚定末尾，避免标题自身含 "[id-..." 时误截断；只读用于展示，不改真实 local_path。
+function kboffline.parseSeriesDirName(name)
+    if type(name) ~= "string" or name == "" then return name, nil, nil end
+    local clean, sep, key = name:match("^(.*) %[id([:%-])([%w_%-]+)%]$")
+    if clean and clean ~= "" and key and #key > 0 and #key <= 64 then
+        return clean, key, sep
+    end
+    return name, nil, nil
+end
+
 local function is_temp_or_hidden(name)
     if name == "." or name == ".." then return true end
     if name:sub(1, 1) == "." then return true end
@@ -129,7 +141,9 @@ end
 --- 枚举下载目录内通过完整性校验的本机书籍。
 -- 返回条目数组（每项）：
 --   kind="local_read", text=书名(去扩展名), local_path, format, size, mtime,
---   series=一级目录名(可空), ratio, read_at
+--   series=一级目录展示名(可空；已剥离 B-04 隔离后缀，同名多目录歧义时保留原始目录名区分),
+--   series_key=隔离目录 key(可空), raw_series=原始一级目录名(可空),
+--   ratio, read_at
 -- 只走本机文件系统，不发起网络请求。无目录 / 无有效文件时返回空数组。
 function kboffline.scanLocalBooks(opts)
     opts = opts or {}
@@ -144,6 +158,32 @@ function kboffline.scanLocalBooks(opts)
 
     local validator = kboffline._validator or default_validator
     local reader = kboffline._progress_reader
+
+    -- 预扫描下载根下一级目录：同一干净标题对应 ≥2 个不同目录时，展示名保留原始目录名区分。
+    local ambiguous_dirs = {}
+    do
+        local ok, iter, state = pcall(lfs.dir, root)
+        if ok then
+            local buckets = {}
+            for name in iter, state do
+                if not is_temp_or_hidden(name) then
+                    local full = root .. "/" .. name
+                    local attr = lfs.attributes(full)
+                    if attr and attr.mode == "directory" then
+                        local clean = kboffline.parseSeriesDirName(name)
+                        local bucket_key = tostring(clean):lower()
+                        buckets[bucket_key] = buckets[bucket_key] or {}
+                        buckets[bucket_key][name] = true
+                    end
+                end
+            end
+            for bucket_key, seen in pairs(buckets) do
+                local distinct = 0
+                for _ in pairs(seen) do distinct = distinct + 1 end
+                if distinct >= 2 then ambiguous_dirs[bucket_key] = true end
+            end
+        end
+    end
 
     local function consider(path, series)
         if not validator(path) then return end
@@ -163,7 +203,9 @@ function kboffline.scanLocalBooks(opts)
             local_path = path,
             format = ext,
             no_cover = true,
-            series = series,
+            series = series and series.display or nil,
+            series_key = series and series.key or nil,
+            raw_series = series and series.raw or nil,
             size = attr.size or 0,
             mtime = attr.modification or 0,
             ratio = ratio,
@@ -184,7 +226,10 @@ function kboffline.scanLocalBooks(opts)
             if attr and attr.mode == "file" then
                 consider(full, series)
             elseif attr and attr.mode == "directory" and depth < 1 then
-                scan_dir(full, depth + 1, name)
+                local clean, key = kboffline.parseSeriesDirName(name)
+                local display = clean
+                if ambiguous_dirs[tostring(clean):lower()] then display = name end
+                scan_dir(full, depth + 1, { display = display, key = key, raw = name })
             end
         end
     end
