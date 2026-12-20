@@ -573,16 +573,27 @@ function kbsettings.getDefaultShelfName()
     return DEFAULT_SHELF_NAME
 end
 
+-- 与 main.lua 校验一致：最多 24 个字符（按 UTF-8 字符计，不是字节）
+local MAX_SHELF_NAME_CHARS = 24
+-- 按 UTF-8 字符截断：只保留完整的多字节序列，绝不产生残缺 UTF-8（LuaJIT 无 utf8 库）
+local function clamp_shelf_name(s)
+    local chars = {}
+    for ch in tostring(s or ""):gmatch("[\1-\127\194-\244][\128-\191]*") do
+        chars[#chars + 1] = ch
+    end
+    if #chars <= MAX_SHELF_NAME_CHARS then return table.concat(chars) end
+    return table.concat(chars, "", 1, MAX_SHELF_NAME_CHARS)
+end
+
 function kbsettings.getShelfName()
     local s = trim(get():readSetting("shelf_name"))
     if s == "" then return DEFAULT_SHELF_NAME end
-    if #s > 96 then s = s:sub(1, 96) end
-    return s
+    -- 历史超长值同样按字符安全截断
+    return clamp_shelf_name(s)
 end
 
 function kbsettings.setShelfName(name)
-    local s = trim(name)
-    if #s > 48 then s = s:sub(1, 48) end
+    local s = clamp_shelf_name(trim(name))
     get():saveSetting("shelf_name", s)
     get():flush()
 end

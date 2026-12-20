@@ -2782,6 +2782,7 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
         view_mode = kbsettings.getViewMode(),
         search_text = _("搜索"),
         force_search_chip = true,
+        force_filter_chip = true,
         search_cb = function()
             if guardOnlineAction("search") then
                 kbpages.openKavitaSearchDialog(plugin, q)
@@ -3379,6 +3380,7 @@ showGenericFeed = function(plugin, feed_url, opts)
             filter_text = filter_text,
             filter_cb = filter_cb,
             enable_local_filter = true,
+            force_filter_chip = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -4006,6 +4008,7 @@ showWebdavDir = function(plugin, relpath, opts)
             filter_text = _("筛选"),
             filter_cb = function() open_webdav_filter_dialog(plugin, rel, title, filter) end,
             enable_local_filter = true,
+            force_filter_chip = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -5349,6 +5352,8 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                     kbpages.openKavitaSearchDialog(plugin)
                 end
             end,
+            force_search_chip = true,
+            force_filter_chip = true,
             enable_local_filter = true,
             sort_text = kbpages.sort_label(sort_options, sort_mode),
             sort_cb = function()

@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261220"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 509223
+local PLUGIN_VERSION_CODE = 509245
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -335,6 +335,38 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
             after_save(_("连接成功"))
         end
     end
+    -- 真正联网探测一次（沿用各模块现有超时，不新增重试）；成功返回 true，失败返回 false, 错误文案
+    local function probe_connection()
+        if not kboffline.checkConnectivity() then
+            return false, _("当前离线，无法测试连接")
+        end
+        local ok, err
+        if kind == "kavita" then
+            ok, err = kbopds.fetchFeed(kbopds.libraries_url())
+        elseif kind == "opds" then
+            ok, err = kbgopds.fetchFeed(kbgopds.getRootUrl())
+        else
+            ok, err = kbwebdav.propfindPath("", 0)
+        end
+        if not ok then
+            return false, T(_("连接失败：%1"), err or _("未知错误"))
+        end
+        return true
+    end
+    -- 保存后必须真实联网探测一次：成功才提示「连接成功」并继续；失败显示具体错误并留在当前表单。
+    -- 探测期间忽略重复点击（probing 守卫），避免重复保存 / 重复探测。
+    local probing = false
+    local function connect_after_save()
+        if probing then return end
+        probing = true
+        local ok, err = probe_connection()
+        probing = false
+        if not ok then
+            UIManager:show(InfoMessage:new{ text = err, timeout = 4 })
+            return
+        end
+        on_success()
+    end
     local function open_advanced()
         UIManager:close(dialog)
         UIManager:nextTick(function()
@@ -413,7 +445,7 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
             kbsettings.setApiKey(key)
             kbsettings.setBookSourceType("kavita")
             self:resetDataClients()
-            on_success()
+            connect_after_save()
         end
         dialog = MultiInputDialog:new{
             title = opts.title or _("Kavita 服务器与 API Key"),
@@ -463,7 +495,7 @@ function KavitaBooks:showBookSourceFieldsDialog(kind, on_back, opts)
         end
         kbsettings.setBookSourceType(kind)
         self:resetDataClients()
-        on_success()
+        connect_after_save()
     end
     dialog = MultiInputDialog:new{
         title = opts.title or (is_opds and _("通用 OPDS 书源") or _("WebDAV 书源")),

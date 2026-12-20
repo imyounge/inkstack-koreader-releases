@@ -809,13 +809,13 @@ local function build_kavita_toolbar(width, opts)
         local vg = VerticalGroup:new{ hint, make_line(width, Blitbuffer.COLOR_GRAY_D) }
         return vg, row_h, line_h
     end
-    local function build_row(compact, filter_text)
+    local function build_row(compact, filter_text, sort_text)
         local left, right = {}, {}
         if filter_text and filter_text ~= "" and opts.filter_cb then
             left[#left + 1] = make_chip(filter_text, true, opts.filter_cb, "appbar.filebrowser")
         end
-        if opts.sort_text and opts.sort_text ~= "" and opts.sort_cb then
-            left[#left + 1] = make_chip(opts.sort_text, true, opts.sort_cb, "align.left")
+        if sort_text and sort_text ~= "" and opts.sort_cb then
+            left[#left + 1] = make_chip(sort_text, true, opts.sort_cb, "align.left")
         end
         -- 在线搜索（仅 Kavita 首页 / 资料库 / 搜索结果页传入）与本地过滤框：小屏紧凑模式退化为图标胶囊
         if opts.search_cb then
@@ -853,21 +853,35 @@ local function build_kavita_toolbar(width, opts)
             table.insert(row, HorizontalSpan:new{ width = spacer })
         end
         table.insert(row, HorizontalSpan:new{ width = pad_r })
-        return row, wl + wr + pad_l + pad_r + gap * ((#left > 0 and (#left - 1) or 0) + (#right > 0 and (#right - 1) or 0))
+        -- 左右两组都非空时中间至少留 gap * 2（与上方 spacer 的最小值一致），否则 total_w 会少算间距
+        local between = (#left > 0 and #right > 0) and gap * 2 or 0
+        return row, wl + wr + pad_l + pad_r
+            + gap * ((#left > 0 and (#left - 1) or 0) + (#right > 0 and (#right - 1) or 0)) + between
     end
 
     local filter_text = opts.filter_text
-    local row, total_w = build_row(false, filter_text)
+    local sort_text = opts.sort_text
+    local row, total_w = build_row(false, filter_text, sort_text)
     if total_w > width then
-        row, total_w = build_row(true, filter_text)
-        -- 仍然过宽：按字符截断资料库名称，直到装得下
-        if total_w > width and filter_text and filter_text ~= "" then
-            local chars = util.splitToChars(filter_text)
+        row, total_w = build_row(true, filter_text, sort_text)
+        -- 仍然过宽：按字符截断过长的文案并加「…」，直到装得下（先资料库名，再排序词）
+        local function shrink_to_fit(which, text)
+            local chars = util.splitToChars(text)
             for n = #chars - 1, 1, -1 do
                 local shorter = table.concat(chars, "", 1, n) .. "…"
-                row, total_w = build_row(true, shorter)
+                if which == "filter" then
+                    row, total_w = build_row(true, shorter, sort_text)
+                else
+                    row, total_w = build_row(true, filter_text, shorter)
+                end
                 if total_w <= width then break end
             end
+        end
+        if total_w > width and filter_text and filter_text ~= "" then
+            shrink_to_fit("filter", filter_text)
+        end
+        if total_w > width and sort_text and sort_text ~= "" then
+            shrink_to_fit("sort", sort_text)
         end
     end
     local row_h = math.max(row:getSize().h, min_h) + pad_v * 2
@@ -1001,7 +1015,7 @@ local function build_selection_bar(width, fs, count, selectable_total, handlers,
     }
     local h = content_h + 1
     local hint_text
-    if local_selected == 0 and download_candidates == 0 then
+    if (count or 0) > 0 and local_selected == 0 and download_candidates == 0 then
         hint_text = _("所选没有已下载文件")
     elseif download_candidates == 0 then
         hint_text = _("所选已全部下载")
@@ -1121,8 +1135,9 @@ function KbScrollGrid:init()
     self._local_filter_on = self.enable_local_filter and true or false
     -- 工具栏是否显示「在线搜索」胶囊：设置页开关（默认关）或页面强制显示（搜索结果页）
     self._toolbar_search_on = self.force_search_chip and true or kbsettings.getToolbarSearch()
-    -- 工具栏是否显示「本地过滤」胶囊：只看设置页开关（默认关），不受 force_search_chip 影响
-    self._toolbar_filter_on = kbsettings.getToolbarSearch()
+    -- 工具栏是否显示「本地过滤」胶囊：设置页开关（默认关）；force_filter_chip / force_search_chip 强制显示
+    -- （没有左上菜单的子页必须留入口，不能只靠设置开关）
+    self._toolbar_filter_on = (self.force_filter_chip or self.force_search_chip) and true or kbsettings.getToolbarSearch()
     self.local_filter = nil
     self._filter_source_items = nil
 
@@ -1145,8 +1160,7 @@ function KbScrollGrid:init()
         show_parent = self.show_parent or self,
     }
     self.tb_h = self.title_bar:getHeight()
-    self.has_toolbar = (self.filter_text or self.sort_text or self.view_cb or self.is_selectable_cb
-        or self.search_cb or self._local_filter_on) and true or false
+    self.has_toolbar = self:_computeHasToolbar()
     if self.has_toolbar then
         self.toolbar_widget, self.toolbar_row_h = self:_buildToolbar()
         self.toolbar_h = self.toolbar_widget:getSize().h or 0
@@ -1252,8 +1266,17 @@ function KbScrollGrid:isSelectable(entry)
     return entry.kind == "series"
 end
 
+-- 没有任何胶囊可画时不算有工具栏（避免画出空工具栏行）
+function KbScrollGrid:_computeHasToolbar()
+    return ((self.filter_text and self.filter_cb) or (self.sort_text and self.sort_cb)
+        or self.view_cb or self.is_selectable_cb
+        or (self._toolbar_search_on and self.search_cb)
+        or (self._toolbar_filter_on and self._local_filter_on)) and true or false
+end
+
 function KbScrollGrid:_buildToolbar()
-    if not self.has_toolbar then
+    -- 选择模式仍要显示「点按选择 · 点空白处退出」提示，其余情况没有胶囊就不画工具栏行
+    if not self.has_toolbar and not self.selection_mode then
         return VerticalSpan:new{ width = 0 }, 0
     end
     local tb, row_h = build_kavita_toolbar(self.inner_w, {
@@ -1293,7 +1316,19 @@ end
 -- 设置页「工具栏显示搜索与过滤」开关变更后，即时刷新已打开页面的工具栏（不重建单元格）
 function KbScrollGrid:onToolbarSearchChanged()
     self._toolbar_search_on = self.force_search_chip and true or kbsettings.getToolbarSearch()
-    self._toolbar_filter_on = kbsettings.getToolbarSearch()
+    self._toolbar_filter_on = (self.force_filter_chip or self.force_search_chip) and true or kbsettings.getToolbarSearch()
+    self.has_toolbar = self:_computeHasToolbar()
+    if not self.has_toolbar and not self.selection_mode then
+        -- 开关关掉后没有任何胶囊可画：撤掉工具栏行，避免空工具栏
+        self.toolbar_widget = VerticalSpan:new{ width = 0 }
+        self.toolbar_h = 0
+        if self.content_group then
+            self.content_group[2] = self.toolbar_widget
+            self.content_group:resetLayout()
+        end
+        set_dirty_safe(self, "ui")
+        return
+    end
     self:refreshToolbar()
 end
 
@@ -2424,6 +2459,12 @@ function KbListMenu:init()
     self._cover_timer = nil
     self.is_enable_shortcut = false
     Menu.init(self)
+    -- 选择模式下点列表区域空白处退出选择模式（行 / 工具栏胶囊 / 底栏按钮会先消费点击）；
+    -- 范围限定在列表区域（item_group），工具栏与底栏不在范围内
+    self.ges_events = self.ges_events or {}
+    self.ges_events.TapBlank = {
+        GestureRange:new{ ges = "tap", range = function() return self.item_group and self.item_group.dimen or self.dimen end },
+    }
     self.toolbar_enabled = (self.sort_text or self.view_text or self.filter_text) and true or false
     if self.toolbar_enabled then
         self.fs_toolbar = 15
@@ -2468,6 +2509,13 @@ end
 
 function KbListMenu:isSelectionMode()
     return self.selection_mode and true or false
+end
+
+-- 选择模式下点列表区域空白处退出选择模式；非选择模式不消费点击
+function KbListMenu:onTapBlank()
+    if not self.selection_mode then return false end
+    self:setSelectionMode(false)
+    return true
 end
 
 function KbListMenu:_applySelectionState()
