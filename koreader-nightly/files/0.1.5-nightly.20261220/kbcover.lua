@@ -120,6 +120,35 @@ local LIMIT_CHECK_COUNT = 8
 local limit_pending_bytes = 0
 local limit_pending_count = 0
 
+-- 封面请求头（同步 download 与异步下载器共用）：Accept-Encoding: identity；
+-- 通用 OPDS 走 kbgopds.authHeaders(url)，Kavita 仅同源附带 x-api-key
+function kbcover.requestHeaders(url)
+    local headers = { ["Accept-Encoding"] = "identity" }
+    if kbsettings.getBookSourceType and kbsettings.getBookSourceType() == "opds" then
+        -- 通用 OPDS：仅同源附带 Basic；绝不附带旧 Kavita API Key
+        for k, v in pairs(kbgopds.authHeaders(url)) do headers[k] = v end
+    else
+        local server = kbsettings.getServer()
+        local key = kbsettings.getApiKey()
+        if key ~= "" and server ~= "" and is_same_origin(url, server) then
+            -- 同源图片请求走请求头鉴权，不在 URL 里拼 apiKey；跨域链接绝不附带 Key
+            headers["x-api-key"] = key
+        end
+    end
+    return headers
+end
+
+-- 成功缓存后累计字节 / 次数：每累计 ≥ 2 MB 或每成功 8 次，就按设置里的上限清理一次（download 与异步下载器共用）
+local function accountCoverBytes(written)
+    limit_pending_bytes = limit_pending_bytes + written
+    limit_pending_count = limit_pending_count + 1
+    if limit_pending_bytes >= LIMIT_CHECK_BYTES or limit_pending_count >= LIMIT_CHECK_COUNT then
+        limit_pending_bytes = 0
+        limit_pending_count = 0
+        kbcover.enforceLimit(kbsettings.getCoverCacheLimitMB() * 1024 * 1024)
+    end
+end
+
 -- 同步下载封面到缓存；成功返回本地路径
 function kbcover.download(url)
     local parsed = socketurl.parse(url)
@@ -161,18 +190,7 @@ function kbcover.download(url)
         end
         return 1
     end
-    local headers = { ["Accept-Encoding"] = "identity" }
-    if kbsettings.getBookSourceType and kbsettings.getBookSourceType() == "opds" then
-        -- 通用 OPDS：仅同源附带 Basic；绝不附带旧 Kavita API Key
-        for k, v in pairs(kbgopds.authHeaders(url)) do headers[k] = v end
-    else
-        local server = kbsettings.getServer()
-        local key = kbsettings.getApiKey()
-        if key ~= "" and server ~= "" and is_same_origin(url, server) then
-            -- 同源图片请求走请求头鉴权，不在 URL 里拼 apiKey；跨域链接绝不附带 Key
-            headers["x-api-key"] = key
-        end
-    end
+    local headers = kbcover.requestHeaders(url)
     local block_timeout, total_timeout = socketutil:set_timeout(10, 30)
     local ok, code, resp_headers, status = pcall(getClient().request, getClient(), {
         url = url,
@@ -204,13 +222,7 @@ function kbcover.download(url)
             local renamed, err = os.rename(tmp, dest)
             if renamed then
                 logger.dbg("KavitaBooks: cover cached", dest)
-                limit_pending_bytes = limit_pending_bytes + written
-                limit_pending_count = limit_pending_count + 1
-                if limit_pending_bytes >= LIMIT_CHECK_BYTES or limit_pending_count >= LIMIT_CHECK_COUNT then
-                    limit_pending_bytes = 0
-                    limit_pending_count = 0
-                    kbcover.enforceLimit(kbsettings.getCoverCacheLimitMB() * 1024 * 1024)
-                end
+                accountCoverBytes(written)
                 return dest
             end
             util.removeFile(tmp)
@@ -509,6 +521,509 @@ function kbcover.displayCopy(path, cap)
     end
     if kbcover._shrink(path, dst, fw, fh) then return dst end
     return path
+end
+
+------------------------------------------------------------------------
+-- 非阻塞封面下载器
+-- 非阻塞 socket + 协程调度，改编自 KOReader frontend/httpasync.lua（GPLv3；本插件 AGPLv3）。
+-- 不直接 require("httpasync")：它跟随重定向时会把原请求头（含 x-api-key）原样发给重定向目标，
+-- 违反本插件「凭据只发同源」的红线；这里自己实现 HTTP 读写，并复用 KBClient 的同源 / 重定向策略。
+-- 用法：kbcover.asyncFetch(url, on_done) 入队 → 调用方周期性调用 kbcover.asyncStep() 推进
+--（每次调用立即返回，不阻塞 UI）→ 回调 on_done(path) 或 on_done(nil, err)。
+------------------------------------------------------------------------
+
+-- 同时进行的下载数上限 / 单任务总时长上限（秒）/ 单任务无 socket 活动上限（秒）；测试可临时调小
+kbcover.ASYNC_CONCURRENCY = 2
+kbcover.ASYNC_TIMEOUT_TOTAL = 45
+kbcover.ASYNC_TIMEOUT_IDLE = 15
+
+local ASYNC_MAX_REDIRECTS = 5
+local ASYNC_BODY_CHUNK = 8192
+
+local async_socket, async_ssl
+local async_available
+local async_queue = {}    -- 待启动任务
+local async_active = {}   -- 进行中任务
+local async_done = {}     -- 已完成、等待派发回调的任务（缓存命中）
+local async_by_url = {}   -- url → 任务（待启动 / 进行中），用于去重
+local async_stepping = false
+
+-- 异步下载器是否可用（一次性探测并缓存）：socket 与 ssl 都能加载才启用
+function kbcover.asyncAvailable()
+    if async_available == nil then
+        local ok_socket, sock = pcall(require, "socket")
+        local ok_ssl, ssl = pcall(require, "ssl")
+        async_available = ok_socket and ok_ssl
+        if async_available then
+            async_socket, async_ssl = sock, ssl
+        end
+    end
+    return async_available
+end
+
+-- 非阻塞读：遇 timeout / wantread 时把已读到的部分作为 prefix 传回，yield (sock, "r") 等就绪后续读
+local function async_receive(sock, pattern)
+    local accumulated = ""
+    while true do
+        local res, err, partial = sock:receive(pattern, accumulated)
+        if err == "timeout" or err == "wantread" then
+            accumulated = partial or accumulated
+            coroutine.yield(sock, "r")
+        elseif err == "wantwrite" then
+            coroutine.yield(sock, "w")
+        else
+            return res, err, partial
+        end
+    end
+end
+
+-- 非阻塞发：遇 timeout / wantwrite 时 yield (sock, "w")，按 LuaSocket 返回的已发送下标续发
+local function async_send(sock, data)
+    local i = 1
+    local n = #data
+    while i <= n do
+        local res, err, last = sock:send(data, i)
+        if err == "timeout" or err == "wantwrite" then
+            coroutine.yield(sock, "w")
+            if last then i = last + 1 end
+        elseif err == "wantread" then
+            coroutine.yield(sock, "r")
+        elseif err then
+            return false, err
+        else
+            i = res + 1
+        end
+    end
+    return true
+end
+
+-- 非阻塞 connect / TLS 握手
+local function async_connect(sock, host, port)
+    sock:settimeout(0)
+    while true do
+        local res, err = sock:connect(host, port)
+        if res or err == "already connected" then
+            return true
+        elseif err == "timeout" or err == "Operation already in progress" then
+            coroutine.yield(sock, "w")
+        else
+            return false, err
+        end
+    end
+end
+
+local function async_handshake(sock)
+    while true do
+        local res, err = sock:dohandshake()
+        if res then
+            return true
+        elseif err == "wantread" then
+            coroutine.yield(sock, "r")
+        elseif err == "wantwrite" then
+            coroutine.yield(sock, "w")
+        else
+            return false, err
+        end
+    end
+end
+
+-- 单个任务的协程体：手动重定向循环 + 请求头策略 + 读响应体写 <base>.tmp + 落盘改名。
+-- yield 约定与 httpasync 相同：要么 yield (sock, "r"/"w")，要么 yield ("DONE", task, path, err)。
+local function fetch_one(task)
+    local socket = async_socket
+    local sock, f
+    local tmp = task.base .. ".tmp"
+    local written = 0
+
+    local function cleanup()
+        if sock then
+            pcall(function() sock:close() end)
+            sock = nil
+        end
+        if f then
+            f:close()
+            f = nil
+        end
+    end
+
+    -- 调度器在超时 / 协程异常时调用：关 socket、关文件、删 .tmp
+    task.abort = function()
+        cleanup()
+        util.removeFile(tmp)
+    end
+
+    -- 任何失败：关闭 socket、删 .tmp、yield DONE(nil, err)。日志只打脱敏地址，不带 query
+    local function fail(err)
+        cleanup()
+        util.removeFile(tmp)
+        task.abort = nil
+        logger.dbg("KavitaBooks: cover async failed", KBClient.sanitizeUrl(task.original_url), tostring(err))
+        coroutine.yield("DONE", task, nil, err)
+    end
+
+    local function write_chunk(chunk)
+        if not chunk or #chunk == 0 then return true end
+        local ok, err = f:write(chunk)
+        if not ok then return false, err or "write failed" end
+        written = written + #chunk
+        if written > kbcover.MAX_COVER_BYTES then return false, "cover response too large" end
+        return true
+    end
+
+    local original_headers = kbcover.requestHeaders(task.original_url)
+    local sensitive = KBClient.hasSensitiveKey(task.original_url, original_headers)
+    local current_url = task.url
+
+    for _ = 1, ASYNC_MAX_REDIRECTS do
+        local parsed = socketurl.parse(current_url)
+        local scheme = parsed and parsed.scheme and parsed.scheme:lower()
+        if not parsed or not parsed.host or (scheme ~= "http" and scheme ~= "https") then
+            fail("bad cover url")
+        end
+        -- 每一跳重算请求头：与原始 URL 不同源就剥掉 x-api-key / authorization（与 KBClient:request 同口径）
+        local same_origin = KBClient.isSameOrigin(task.original_url, current_url)
+        local headers = {}
+        for name, value in pairs(original_headers) do
+            local lname = name:lower()
+            if lname ~= "cookie" and (same_origin or (lname ~= "x-api-key" and lname ~= "authorization")) then
+                headers[name] = value
+            end
+        end
+        local host = parsed.host
+        local default_port = scheme == "https" and 443 or 80
+        local port = tonumber(parsed.port) or default_port
+        local path = parsed.path
+        if not path or path == "" then path = "/" end
+        if parsed.query then path = path .. "?" .. parsed.query end
+
+        sock = socket.tcp()
+        if not sock then fail("socket create failed") end
+        local connected, cerr = async_connect(sock, host, port)
+        if not connected then fail("connect error: " .. tostring(cerr)) end
+        if scheme == "https" then
+            local ssl_sock, wrap_err = async_ssl.wrap(sock, {
+                mode = "client",
+                protocol = "any",
+                verify = "none",
+                options = { "all", "no_sslv2", "no_sslv3" },
+            })
+            if not ssl_sock then fail("ssl wrap error: " .. tostring(wrap_err)) end
+            sock = ssl_sock
+            sock:settimeout(0)
+            if sock.sni then sock:sni(host) end
+            local hok, herr = async_handshake(sock)
+            if not hok then fail("ssl handshake error: " .. tostring(herr)) end
+        end
+
+        local req_lines = {
+            string.format("GET %s HTTP/1.1", path),
+            string.format("Host: %s", port == default_port and host or (host .. ":" .. tostring(port))),
+            string.format("User-Agent: %s", socketutil.USER_AGENT),
+        }
+        for name, value in pairs(headers) do
+            req_lines[#req_lines + 1] = string.format("%s: %s", name, value)
+        end
+        req_lines[#req_lines + 1] = "Connection: close"
+        req_lines[#req_lines + 1] = ""
+        req_lines[#req_lines + 1] = ""
+        local sent, serr = async_send(sock, table.concat(req_lines, "\r\n"))
+        if not sent then fail("send error: " .. tostring(serr)) end
+
+        -- 状态行 + 响应头
+        local resp_headers = {}
+        local status_line
+        while true do
+            local line, lerr = async_receive(sock, "*l")
+            if not line then fail("read error: " .. tostring(lerr)) end
+            if line == "" then break end
+            if not status_line then
+                status_line = line
+            else
+                local name, value = line:match("^(.-):%s*(.*)")
+                if name and value then resp_headers[name:lower()] = value end
+            end
+        end
+        local code = status_line and tonumber(status_line:match("HTTP/%d%.%d%s+(%d%d%d)"))
+        if not code then fail("bad status line") end
+
+        local location = resp_headers["location"]
+        if not KBClient.REDIRECT_CODES[code] or not location then
+            if code ~= 200 then fail("HTTP " .. tostring(code)) end
+            -- 读响应体：边收边写 <base>.tmp 并累计字节，超过 MAX_COVER_BYTES 立即中止
+            util.makePath(kbcover.cacheDir())
+            local ferr
+            f, ferr = io.open(tmp, "wb")
+            if not f then fail("open tmp failed: " .. tostring(ferr)) end
+            local function store(chunk)
+                local ok, werr = write_chunk(chunk)
+                if not ok then fail(werr) end
+            end
+            local function read_exact(n)
+                local remaining = n
+                while remaining > 0 do
+                    local chunk, rerr = async_receive(sock, math.min(remaining, ASYNC_BODY_CHUNK))
+                    if not chunk then fail("read error: " .. tostring(rerr)) end
+                    store(chunk)
+                    remaining = remaining - #chunk
+                end
+            end
+            local content_length = tonumber(resp_headers["content-length"])
+            local transfer_encoding = resp_headers["transfer-encoding"]
+            if content_length and content_length > kbcover.MAX_COVER_BYTES then
+                fail("cover response too large")
+            end
+            if transfer_encoding and transfer_encoding:lower():find("chunked", 1, true) then
+                while true do
+                    local size_line, lerr = async_receive(sock, "*l")
+                    if not size_line then fail("read error: " .. tostring(lerr)) end
+                    local hex = size_line:match("^%x+")
+                    local size = hex and tonumber(hex, 16)
+                    if not size then fail("bad chunk size") end
+                    if size == 0 then break end
+                    read_exact(size)
+                    local crlf, crerr = async_receive(sock, 2)
+                    if not crlf then fail("read error: " .. tostring(crerr)) end
+                end
+            elseif content_length then
+                read_exact(content_length)
+            else
+                -- 无长度：读到服务器关闭连接
+                while true do
+                    local chunk, rerr, partial = async_receive(sock, ASYNC_BODY_CHUNK)
+                    if chunk then
+                        store(chunk)
+                    else
+                        if partial and #partial > 0 then store(partial) end
+                        if rerr ~= "closed" then fail("read error: " .. tostring(rerr)) end
+                        break
+                    end
+                end
+            end
+            local closed, clerr = f:close()
+            f = nil
+            if not closed then fail(clerr or "close failed") end
+            -- 识别扩展名 → 清掉同 key 的其它扩展名 → 改名 <base>.<ext> → 累计 / enforceLimit（与 download 同口径）
+            local ext = image_kind(tmp)
+            if not ext then fail("unknown image type") end
+            local dest = task.base .. "." .. ext
+            for _, other in ipairs(COVER_EXTS) do
+                if other ~= ext then os.remove(task.base .. "." .. other) end
+            end
+            os.remove(dest)
+            local renamed, rerr = os.rename(tmp, dest)
+            if not renamed then fail(rerr or "rename failed") end
+            cleanup()
+            task.abort = nil
+            logger.dbg("KavitaBooks: cover cached", dest)
+            accountCoverBytes(written)
+            coroutine.yield("DONE", task, dest, nil)
+        end
+
+        -- 重定向：先按策略判定，再决定是否跟随（https 不得降级为 http；带凭据只允许安全的同主机重定向）
+        cleanup()
+        local next_url = socketurl.absolute(current_url, (location:gsub("\r$", "")))
+        if KBClient.isHttpsDowngrade(current_url, next_url) then
+            fail("https downgrade redirect")
+        end
+        if sensitive and not KBClient.isSafeSensitiveRedirect(current_url, next_url) then
+            fail("unsafe redirect for sensitive request")
+        end
+        current_url = next_url
+    end
+    fail("Too many redirects")
+end
+
+-- 派发回调：成功 on_done(path)，失败 on_done(nil, err)；单个回调抛错不影响其它任务
+local function dispatch(task, path, err)
+    local callbacks = task.callbacks
+    task.callbacks = {}
+    for _, cb in ipairs(callbacks) do
+        local ok, cerr = pcall(cb, path, err)
+        if not ok then
+            logger.dbg("KavitaBooks: cover async callback error", tostring(cerr))
+        end
+    end
+end
+
+-- 任务结束：清理（超时 / 协程异常时关 socket、删 .tmp）→ 去重表摘除 → 回调所有 callbacks
+local function finish_task(task, path, err)
+    if task.abort then
+        task.abort()
+        task.abort = nil
+    end
+    if async_by_url[task.url] == task then
+        async_by_url[task.url] = nil
+    end
+    dispatch(task, path, err)
+end
+
+-- 恢复一次协程；返回 true 表示任务已结束（DONE / 异常）
+local function resume_task(task)
+    local ok, y1, y2, y3, y4 = coroutine.resume(task.co, task)
+    if not ok then
+        logger.dbg("KavitaBooks: cover async coroutine error", tostring(y1))
+        finish_task(task, nil, tostring(y1))
+        return true
+    end
+    if coroutine.status(task.co) == "dead" then
+        finish_task(task, nil, "unexpected end")
+        return true
+    end
+    if y1 == "DONE" then
+        finish_task(task, y3, y4)
+        return true
+    end
+    if type(y1) ~= "userdata" then
+        finish_task(task, nil, "unexpected yield")
+        return true
+    end
+    task.sock = y1
+    task.mode = y2 == "w" and "w" or "r"
+    return false
+end
+
+-- 同一缓存键（不同 URL 但同 seriesId 等）不并发写同一个 .tmp：对应的排队任务等前一个结束
+local function base_busy(base)
+    for _, task in ipairs(async_active) do
+        if task.base == base then return true end
+    end
+    return false
+end
+
+local function step_once()
+    local socket = async_socket
+    -- 1) 派发完成队列（缓存命中的回调在入队后的第一次 asyncStep 触发）
+    local done = async_done
+    async_done = {}
+    for _, task in ipairs(done) do
+        dispatch(task, task.path, task.err)
+    end
+
+    -- 2) 启动新任务，直到并发上限
+    if #async_queue > 0 and #async_active < kbcover.ASYNC_CONCURRENCY then
+        local waiting = async_queue
+        async_queue = {}
+        local remaining = {}
+        for _, task in ipairs(waiting) do
+            if #async_active < kbcover.ASYNC_CONCURRENCY and not base_busy(task.base) then
+                local now = socket.gettime()
+                task.started_at = now
+                task.last_progress_at = now
+                task.co = coroutine.create(fetch_one)
+                async_active[#async_active + 1] = task
+                if resume_task(task) then
+                    table.remove(async_active)
+                end
+            else
+                remaining[#remaining + 1] = task
+            end
+        end
+        -- 回调里新入队的任务（已写回 async_queue）排在保留任务之后
+        for _, task in ipairs(async_queue) do
+            remaining[#remaining + 1] = task
+        end
+        async_queue = remaining
+    end
+
+    -- 3) 恢复 socket 就绪的协程（select 超时 0，不阻塞）
+    local recvt, sendt = {}, {}
+    for _, task in ipairs(async_active) do
+        if task.sock then
+            if task.mode == "w" then
+                sendt[#sendt + 1] = task.sock
+            else
+                recvt[#recvt + 1] = task.sock
+            end
+        end
+    end
+    local ready
+    if #recvt > 0 or #sendt > 0 then
+        local r, w = socket.select(recvt, sendt, 0)
+        ready = {}
+        for _, s in ipairs(r or {}) do ready[s] = true end
+        for _, s in ipairs(w or {}) do ready[s] = true end
+    end
+    local now = socket.gettime()
+    local next_active = {}
+    for _, task in ipairs(async_active) do
+        if not task.sock or (ready and ready[task.sock]) then
+            task.last_progress_at = now
+            if not resume_task(task) then
+                next_active[#next_active + 1] = task
+            end
+        else
+            next_active[#next_active + 1] = task
+        end
+    end
+    async_active = next_active
+
+    -- 4) 超时：总时长或空闲超过上限 → 关 socket、丢弃协程、回调 timeout
+    now = socket.gettime()
+    local alive = {}
+    for _, task in ipairs(async_active) do
+        if now - task.started_at > kbcover.ASYNC_TIMEOUT_TOTAL
+            or now - task.last_progress_at > kbcover.ASYNC_TIMEOUT_IDLE then
+            finish_task(task, nil, "timeout")
+        else
+            alive[#alive + 1] = task
+        end
+    end
+    async_active = alive
+end
+
+-- 入队一次封面下载；返回 false 表示本下载器不能处理（模块不可用 / 非 http(s) 地址），调用方应回退同步 download。
+-- on_done(path) 成功，on_done(nil, err) 失败；回调不会在 asyncFetch 内同步触发。
+function kbcover.asyncFetch(url, on_done)
+    if type(url) ~= "string" or type(on_done) ~= "function" then return false end
+    if not kbcover.asyncAvailable() then return false end
+    local parsed = socketurl.parse(url)
+    local scheme = parsed and parsed.scheme and parsed.scheme:lower()
+    local base = basePath(url)
+    if not base or (scheme ~= "http" and scheme ~= "https") then return false end
+    local cached = kbcover.getCached(url)
+    if cached then
+        -- 已缓存：不发请求，放进完成队列，下一次 asyncStep 回调 on_done(path)
+        async_done[#async_done + 1] = { url = url, path = cached, callbacks = { on_done } }
+        return true
+    end
+    local existing = async_by_url[url]
+    if existing then
+        -- 同一 URL 已在队列 / 进行中：只挂回调，不重复发请求
+        existing.callbacks[#existing.callbacks + 1] = on_done
+        return true
+    end
+    local now = async_socket.gettime()
+    local task = {
+        url = url,
+        original_url = url,
+        base = base,
+        callbacks = { on_done },
+        started_at = now,
+        last_progress_at = now,
+    }
+    async_by_url[url] = task
+    async_queue[#async_queue + 1] = task
+    return true
+end
+
+-- 推进一次：派发完成队列 → 启动新任务 → 恢复就绪协程 → 超时清理。每次调用立即返回，不阻塞。
+-- 返回「队列 + 进行中」任务数。
+function kbcover.asyncStep()
+    if not kbcover.asyncAvailable() then return 0 end
+    if async_stepping then return kbcover.asyncPending() end
+    async_stepping = true
+    local ok, err = pcall(step_once)
+    async_stepping = false
+    if not ok then
+        logger.dbg("KavitaBooks: cover async step error", tostring(err))
+    end
+    return #async_queue + #async_active
+end
+
+-- 「队列 + 进行中」任务数（不含完成队列：缓存命中的回调要等调用方下一次 asyncStep 才派发，
+-- 所以 asyncFetch 之后至少再调用一次 asyncStep）。
+function kbcover.asyncPending()
+    return #async_queue + #async_active
 end
 
 return kbcover

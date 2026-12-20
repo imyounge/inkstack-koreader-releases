@@ -90,6 +90,31 @@ local function hasSensitiveKey(request_url, headers)
         or request_url:find("/api/image/", 1, true) ~= nil
 end
 
+-- 策略函数导出：异步下载器等调用方复用同一套同源 / 重定向 / 敏感请求判断（KBClient:request 逻辑不变）。
+-- 入参一律用 URL 字符串，内部仍走上面的 local 实现。
+function KBClient.isSameOrigin(from_url, to_url)
+    if type(from_url) ~= "string" or type(to_url) ~= "string" then return false end
+    return isSameOrigin(url.parse(from_url), url.parse(to_url))
+end
+
+function KBClient.isHttpsDowngrade(from_url, to_url)
+    if type(from_url) ~= "string" or type(to_url) ~= "string" then return false end
+    return isHttpsDowngrade(from_url, to_url)
+end
+
+function KBClient.isSafeSensitiveRedirect(from_url, to_url)
+    if type(from_url) ~= "string" or type(to_url) ~= "string" then return false end
+    return isSafeSensitiveRedirect(from_url, to_url)
+end
+
+function KBClient.hasSensitiveKey(request_url, headers)
+    if type(request_url) ~= "string" then return false end
+    return hasSensitiveKey(request_url, headers)
+end
+
+-- 重定向状态码白名单（301/302/303/307/308），与 KBClient:request 内部使用的是同一张表
+KBClient.REDIRECT_CODES = redirect_codes
+
 -- 日志脱敏：只回显 scheme://host[:port] + 路径；去掉 query / fragment / userinfo；
 -- Kavita OPDS 路径段 /api/opds/<key>/ 中的 key 掩码为 <API_KEY>。
 -- 任何写日志的远端地址都必须走本函数，避免 API Key 落入本地日志。
