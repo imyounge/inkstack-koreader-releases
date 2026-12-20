@@ -258,7 +258,7 @@ function kboffline.scanLocalBooks(opts)
             local attr = lfs.attributes(full)
             if attr and attr.mode == "file" then
                 consider(full, series)
-            elseif attr and attr.mode == "directory" and depth < 1 then
+            elseif attr and attr.mode == "directory" and depth < 4 then
                 local clean, key = kboffline.parseSeriesDirName(name)
                 local display = clean
                 if ambiguous_dirs[tostring(clean):lower()] then display = name end

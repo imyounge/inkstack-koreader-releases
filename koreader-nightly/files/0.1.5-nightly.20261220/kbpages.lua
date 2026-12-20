@@ -1617,7 +1617,7 @@ function kbpages.cleanupStaleTempFiles()
                 if name:match("%.part$") or name:match("%.tmp$") then
                     if os.remove(p) then removed = removed + 1 end
                 end
-            elseif mode == "directory" and depth < 1 and name:sub(1, 1) ~= "." then
+            elseif mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
                 scan_dir(p, depth + 1)
             end
         end
@@ -1652,7 +1652,7 @@ function kbpages.downloadStats()
                     files = files + 1
                     bytes = bytes + (attr.size or 0)
                 end
-            elseif attr and attr.mode == "directory" and depth < 1 and name:sub(1, 1) ~= "." then
+            elseif attr and attr.mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
                 scan_dir(p, depth + 1)
             end
         end
@@ -1729,7 +1729,7 @@ function kbpages.clearAllLocalDownloads()
                     and kbpages.isValidLocalFile(p) then
                     targets[#targets + 1] = { path = p, size = attr.size or 0 }
                 end
-            elseif attr and attr.mode == "directory" and depth < 1 and name:sub(1, 1) ~= "." then
+            elseif attr and attr.mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
                 dirs[#dirs + 1] = p
                 scan_dir(p, depth + 1)
             end
@@ -1743,7 +1743,8 @@ function kbpages.clearAllLocalDownloads()
             remove_sidecar_for(t.path, root)
         end
     end
-    for _, d in ipairs(dirs) do pcall(lfs.rmdir, d) end
+    -- 前序收集时父目录在前；加深扫描后必须倒序删除（先删最深层），否则父目录因非空而删除失败。
+    for di = #dirs, 1, -1 do pcall(lfs.rmdir, dirs[di]) end
     if removed > 0 then
         logger.info("KavitaBooks: cleared local downloads", removed)
     end
@@ -1766,7 +1767,7 @@ function kbpages.countStaleTempFiles()
             local mode = lfs.attributes(p, "mode")
             if mode == "file" and (name:match("%.part$") or name:match("%.tmp$")) then
                 n = n + 1
-            elseif mode == "directory" and depth < 1 and name:sub(1, 1) ~= "." then
+            elseif mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
                 scan_dir(p, depth + 1)
             end
         end
@@ -2880,7 +2881,7 @@ local function scan_local_reading_records(limit)
                 local attr = lfs.attributes(full)
                 if attr and attr.mode == "file" then
                     consider(full)
-                elseif attr and attr.mode == "directory" and depth < 1 then
+                elseif attr and attr.mode == "directory" and depth < 4 then
                     scan_dir(full, depth + 1)
                 end
             end
@@ -3819,7 +3820,7 @@ local function webdav_match_filter(e, q)
     return hay:find(q, 1, true) ~= nil
 end
 
-local function open_webdav_filter_dialog(plugin, relpath, title, current)
+local function open_webdav_filter_dialog(plugin, relpath, title, current, grid)
     local dialog
     dialog = MultiInputDialog:new{
         title = T(_("筛选当前目录：%1"), title or _("WebDAV")),
@@ -3845,10 +3846,15 @@ local function open_webdav_filter_dialog(plugin, relpath, title, current)
                         local fields = dialog:getFields()
                         local q = gtrim(fields[1] or "")
                         UIManager:close(dialog)
+                        -- 筛选只改变本地过滤条件：先关旧页再开新页，并复用已缓存的目录数据（不重复联网）。
+                        if grid and not grid._closing then
+                            forget(grid)
+                            UIManager:close(grid)
+                        end
                         if relpath and relpath ~= "" then
-                            showWebdavDir(plugin, relpath, { title = title, filter = q })
+                            showWebdavDir(plugin, relpath, { title = title, filter = q, use_cache = true })
                         else
-                            showWebdavHome(plugin, { filter = q })
+                            showWebdavHome(plugin, { filter = q, use_cache = true })
                         end
                     end,
                 },
@@ -3856,6 +3862,7 @@ local function open_webdav_filter_dialog(plugin, relpath, title, current)
         },
     }
     UIManager:show(dialog)
+    if dialog.onShowKeyboard then dialog:onShowKeyboard() end
 end
 
 local function show_webdav_book_summary(book)
@@ -4006,7 +4013,7 @@ showWebdavDir = function(plugin, relpath, opts)
             items = items,
             view_mode = kbsettings.getViewMode(),
             filter_text = _("筛选"),
-            filter_cb = function() open_webdav_filter_dialog(plugin, rel, title, filter) end,
+            filter_cb = function() open_webdav_filter_dialog(plugin, rel, title, filter, grid) end,
             enable_local_filter = true,
             force_filter_chip = true,
             view_text = kbpages.view_label(),
@@ -4278,7 +4285,7 @@ showWebdavHome = function(plugin, opts)
             item_table = items,
             view_mode = kbsettings.getViewMode(),
             filter_text = _("筛选"),
-            filter_cb = function() open_webdav_filter_dialog(plugin, "", kbsettings.getShelfName(), filter) end,
+            filter_cb = function() open_webdav_filter_dialog(plugin, "", kbsettings.getShelfName(), filter, grid) end,
             enable_local_filter = true,
             view_text = kbpages.view_label(),
             view_cb = function()
@@ -4389,38 +4396,42 @@ local function open_cloud_book(plugin, grid, entry)
         ok_text = _("下载"),
         cancel_text = _("取消"),
         ok_callback = function()
-            local toast = show_progress_toast(T(_("正在下载：%1"), entry.title), nil)
-            local cell = grid and grid.cell_by_entry and grid.cell_by_entry[entry]
-            local started = socket.gettime()
-            local last_ui = -1
-            local on_progress = function(written)
-                local now = socket.gettime()
-                if (last_ui < 0 or now - last_ui >= 0.5) and not toast.cancelled then
-                    last_ui = now
-                    toast:setProgress(written, nil)
-                    if cell then cell:setProgress(nil, kbpages.humanSize(written)) end
-                    UIManager:forceRePaint()
+            UIManager:close(confirm_dlg)
+            if not guardOnlineAction("download") then return end
+            NetworkMgr:runWhenConnected(function()
+                local toast = show_progress_toast(T(_("正在下载：%1"), entry.title), nil)
+                local cell = grid and grid.cell_by_entry and grid.cell_by_entry[entry]
+                local started = socket.gettime()
+                local last_ui = -1
+                local on_progress = function(written)
+                    local now = socket.gettime()
+                    if (last_ui < 0 or now - last_ui >= 0.5) and not toast.cancelled then
+                        last_ui = now
+                        toast:setProgress(written, nil)
+                        if cell then cell:setProgress(nil, kbpages.humanSize(written)) end
+                        UIManager:forceRePaint()
+                    end
+                    if UIManager.drainInput then UIManager:drainInput() end
+                    if toast.cancelled then return false end
                 end
-                if UIManager.drainInput then UIManager:drainInput() end
-                if toast.cancelled then return false end
-            end
-            local path, filename = kbcloud.downloadBook(plugin, entry, { on_progress = on_progress })
-            toast:close()
-            if cell then cell:clearProgress() end
-            if not path then
-                if filename == "cancelled" then
-                    UIManager:show(InfoMessage:new{ text = _("已取消下载"), timeout = 3 })
-                else
-                    show_error(filename, _("下载失败"))
+                local path, filename = kbcloud.downloadBook(plugin, entry, { on_progress = on_progress })
+                toast:close()
+                if cell then cell:clearProgress() end
+                if not path then
+                    if filename == "cancelled" then
+                        UIManager:show(InfoMessage:new{ text = _("已取消下载"), timeout = 3 })
+                    else
+                        show_error(filename, _("下载失败"))
+                    end
+                    return
                 end
-                return
-            end
-            entry.local_path = path
-            entry.filename = filename or entry.filename
-            entry.is_local = true
-            entry.meta_text = cloud_entry_meta_text(entry)
-            if cell then cell:updateMeta() end
-            kbpages.openLocalFile(plugin, path, { chapter_context = build_cloud_context(entry) })
+                entry.local_path = path
+                entry.filename = filename or entry.filename
+                entry.is_local = true
+                entry.meta_text = cloud_entry_meta_text(entry)
+                if cell then cell:updateMeta() end
+                kbpages.openLocalFile(plugin, path, { chapter_context = build_cloud_context(entry) })
+            end)
         end,
     }
     kbpages._dev_last_cloud_confirm = confirm_dlg
@@ -5359,7 +5370,14 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
             sort_cb = function()
                 kbpages.showSortDialog(_("资料库排序"), sort_options, sort_mode, function(v)
                     kbsettings.setSortMode(sort_context, v)
-                    reopen(true)
+                    -- 按需分页（lazy）缓存只含第一页且与排序无关：换排序后必须丢弃缓存并重新拉全量，
+                    -- 否则 reopen(true) 继续命中旧缓存，排序会静默失效。
+                    if cache and cache.mode == "lazy" then
+                        kbpages._lib_cache[cache_key] = nil
+                        reopen(false)
+                    else
+                        reopen(true)
+                    end
                 end)
             end,
             view_text = kbpages.view_label(),

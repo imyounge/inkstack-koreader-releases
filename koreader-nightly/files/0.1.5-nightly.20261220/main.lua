@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261220"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 509245
+local PLUGIN_VERSION_CODE = 509257
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -957,6 +957,13 @@ end
 
 -- 进度源同步说明（设置页 & 书架菜单共用；精简为摘要 + 3 步，完整协议细节折叠到二级页）
 function KavitaBooks:showKosyncHelp(on_back)
+    -- on_back 只允许触发一次：按钮回调会先 UIManager:close(viewer)，而 close 又会触发 close_callback。
+    local done = false
+    local function back_once()
+        if done then return end
+        done = true
+        if on_back then on_back() end
+    end
     local mode = kbsettings.getProgressSyncMode()
     local progress_type = kbsettings.getProgressSourceType()
     local function sync_params()
@@ -1080,7 +1087,7 @@ kavita / 标准 kosync 模式下进度同步由 KOReader 自带 Progress sync �
                 { text = _("协议细节"), callback = function() show_detail() end },
                 { text = _("关闭"), callback = function()
                     UIManager:close(viewer)
-                    if on_back then on_back() end
+                    back_once()
                 end },
             },
         }
@@ -1089,7 +1096,7 @@ kavita / 标准 kosync 模式下进度同步由 KOReader 自带 Progress sync �
             text = text,
             buttons_table = buttons_table,
             close_callback = function()
-                if on_back then on_back() end
+                back_once()
             end,
         }
         UIManager:show(viewer)
@@ -1098,7 +1105,7 @@ kavita / 标准 kosync 模式下进度同步由 KOReader 自带 Progress sync �
             title = _("同步说明"),
             text = text,
             close_callback = function()
-                if on_back then on_back() end
+                back_once()
             end,
         })
     end
@@ -1129,6 +1136,13 @@ function KavitaBooks:showSourceProtocolHelp(on_back)
 end
 
 function KavitaBooks:showAboutDialog(on_back)
+    -- on_back 只允许触发一次：按钮回调会先 UIManager:close(viewer)，而 close 又会触发 close_callback。
+    local done = false
+    local function back_once()
+        if done then return end
+        done = true
+        if on_back then on_back() end
+    end
     local function show_security_notes()
         UIManager:show(TextViewer:new{
             title = _("安全与更新说明"),
@@ -1166,12 +1180,12 @@ function KavitaBooks:showAboutDialog(on_back)
                 { text = _("安全与更新说明") .. "…", callback = function() show_security_notes() end },
                 { text = _("关闭"), callback = function()
                     UIManager:close(viewer)
-                    if on_back then on_back() end
+                    back_once()
                 end },
             },
         },
         close_callback = function()
-            if on_back then on_back() end
+            back_once()
         end,
     }
     UIManager:show(viewer)
