@@ -196,7 +196,12 @@ local function show_error(err, prefix)
     })
 end
 
+-- 后台探测序列号：页面离开 / 手动重试后，旧的在途回调静默失效（closeAll 等更早定义的函数也要读写它）
+local offline_probe_seq = 0
+
 function kbpages.closeAll()
+    -- 离开书架页面：在途的后台联网探测回调立即失效，避免恢复在线时强行关掉当前页重开书架
+    offline_probe_seq = offline_probe_seq + 1
     -- 后开的先关
     for i = #open_widgets, 1, -1 do
         local w = open_widgets[i]
@@ -231,9 +236,6 @@ end
 ------------------------------------------------------------------------
 -- 离线优先（本地优先打开）：非阻塞连接判定 + 本地兜底视图 + 后台探测 + 重试
 ------------------------------------------------------------------------
-
--- 后台探测序列号：页面离开 / 手动重试后，旧的在途回调静默失效
-local offline_probe_seq = 0
 
 -- 非阻塞读取当前是否有网络连接（不弹联网确认框、不等待）。
 function kbpages.netIsConnected()
@@ -379,6 +381,12 @@ function kbpages.showOfflineMenu(plugin, grid)
     UIManager:show(dialog)
 end
 
+-- 页面栈入栈：必须定义在 showLocalFallback 之前（离线兜底页直接调用；
+-- 声明晚于调用会退化成全局访问，离线进书架必崩）
+local function push_view(entry)
+    table.insert(view_stack, entry)
+end
+
 -- 离线兜底视图：立即展示本机已下载书籍；无本地书时显示友好空态 + 菜单重试入口。
 function kbpages.showLocalFallback(plugin, opts)
     opts = opts or {}
@@ -395,6 +403,65 @@ function kbpages.showLocalFallback(plugin, opts)
 
     local subtitle = view.subtitle
 
+    -- 离线打开本机书：构造与在线路径一致的阅读会话（系列标题 / series_key / 同系列卷册顺序）。
+    -- 优先沿用落盘的同路径真实会话（多卷或带 series_key，保留完整卷册与下载地址）；
+    -- 否则用 kboffline 返回的 series / series_key 聚合本机同系列卷册；
+    -- 两者都拿不到（如直接散落在下载根目录的单本）时返回 nil，
+    -- 绝不拿单卷假上下文调用 persist_reading_session() 覆盖落盘的真实多卷会话。
+    local function build_local_context(item, book)
+        local title = (type(item.series) == "string" and item.series ~= "") and item.series or nil
+        local skey = kbpages.normalizeSeriesKey(item.series_key)
+        local sess = restore_reading_session_for_file(item.local_path)
+        if sess and sess.book and (sess.series_key or #(sess.books or {}) > 1) then
+            return {
+                series_title = sess.series_title,
+                series_item = sess.series_item,
+                series_id = sess.series_id,
+                series_key = sess.series_key,
+                books = sess.books,
+                index = sess.index,
+                book = sess.book,
+                label = sess.label,
+                generic_opds = sess.generic_opds,
+                feed_url = sess.feed_url,
+                feed_title = sess.feed_title,
+                webdav = sess.webdav,
+                webdav_dir = sess.webdav_dir,
+            }
+        end
+        if not title and not skey then return nil end
+        local books, index = {}, nil
+        for _, e in ipairs(entries) do
+            local same = skey and kbpages.normalizeSeriesKey(e.series_key) == skey
+                or (not skey and e.series == title)
+            if e.local_path and same then
+                local fn = e.local_path:match("([^/]+)$") or e.text
+                books[#books + 1] = {
+                    text = e.text,
+                    filename = fn,
+                    format = (e.format or "epub"):upper(),
+                }
+                if e.local_path == item.local_path then index = #books end
+            end
+        end
+        if not index then return nil end
+        table.sort(books, function(a, b) return kbwebdav.naturalCompare(a.filename, b.filename) end)
+        for i, b in ipairs(books) do
+            if b.filename == book.filename then index = i end
+        end
+        local series_title = title or item.text
+        return {
+            series_title = series_title,
+            series_item = { id = skey or series_title, series_key = skey, text = series_title },
+            series_id = (skey and skey:match("^%d+$")) and skey or nil,
+            series_key = skey,
+            books = books,
+            index = index,
+            book = books[index],
+            generic_opds = false,
+        }
+    end
+
     local function open_local(item)
         if not item.local_path or not kbpages.isValidLocalFile(item.local_path) then
             show_error(_("本地文件不存在或已损坏"))
@@ -406,16 +473,8 @@ function kbpages.showLocalFallback(plugin, opts)
             filename = filename,
             format = (item.format or "epub"):upper(),
         }
-        local ctx = {
-            series_title = item.text,
-            series_item = { id = item.text, text = item.text },
-            books = { book },
-            index = 1,
-            book = book,
-            label = item.text,
-            generic_opds = false,
-        }
-        kbpages.openLocalFile(plugin, item.local_path, { chapter_context = ctx })
+        local ctx = build_local_context(item, book)
+        kbpages.openLocalFile(plugin, item.local_path, ctx and { chapter_context = ctx } or nil)
     end
 
     local grid = KbGrid:new{
@@ -436,16 +495,15 @@ function kbpages.showLocalFallback(plugin, opts)
             end
         end,
         left_button_cb = function(g) kbpages.showOfflineMenu(plugin, g) end,
-        close_cb = function(g) forget(g) end,
+        close_cb = function(g)
+            offline_probe_seq = offline_probe_seq + 1
+            forget(g)
+        end,
     }
     remember(grid)
     push_view({ kind = "offline_local", widget = grid })
     UIManager:show(grid)
     kbpages._dev_last_grid = grid
-end
-
-local function push_view(entry)
-    table.insert(view_stack, entry)
 end
 
 local function grid_scroll_ratio(widget)
@@ -894,7 +952,8 @@ function kbpages.handleDocumentClosed(closed_file)
             logger.info("KavitaBooks: restoring bookshelf after closing book, views=" .. tostring(#snap), describe_snapshot(snap))
             local ok, err = pcall(function()
                 if #snap == 0 then
-                    kbpages.showHome(fm_plugin, { use_cache = true })
+                    -- 无页面快照：按当前书源重新进书架（可能已切到 OPDS / WebDAV 或清空配置），不强行拉 Kavita 首页
+                    kbpages.openBookshelf(fm_plugin)
                 else
                     restore_view_stack(fm_plugin, snap, 1)
                 end
@@ -1062,23 +1121,38 @@ function kbpages.handleEndOfBook(plugin)
         if next_book.download_url or (next_path_local and kbpages.isValidLocalFile(next_path_local)) then
             proceed(next_book)
         else
-            -- 重启后恢复的会话没有带下载地址：联网刷新系列列表后再下载下一话
-            local busy = show_busy(_("正在读取下一话…"))
-            refresh_session_books(sess, function(ok, err)
-                close_busy(busy)
-                if not ok then
-                    show_error(err, _("无法打开下一话"))
-                    return
+            -- 重启后恢复的会话没有带下载地址：联网刷新系列列表后再下载下一话。
+            -- 先过离线门禁；show_busy / close_busy 全部放进 runWhenConnected 回调：
+            -- 用户取消联网弹窗时不会留下永远关不掉的忙碌提示。
+            if not guardOnlineAction("download") then return end
+            NetworkMgr:runWhenConnected(function()
+                local busy = show_busy(_("正在读取下一话…"))
+                local done = false
+                local function on_refreshed(ok, err)
+                    if done then return end
+                    done = true
+                    close_busy(busy)
+                    if not ok then
+                        show_error(err, _("无法打开下一话"))
+                        return
+                    end
+                    -- 采用 next_chapter_info 返回的真实索引（跳过无文件名 / 标题的占位卷册），不再硬编码 sess.index + 1
+                    local ni, nb = next_chapter_info(sess)
+                    if not ni or not nb then
+                        show_error(_("已经没有下一话"), _("无法打开下一话"))
+                        return
+                    end
+                    next_idx = ni
+                    next_book = nb
+                    next_title = chapter_display_title(sess.series_title, next_book.text or _("下一话"))
+                    proceed(next_book)
                 end
-                local _, nb = next_chapter_info(sess)
-                if not nb then
-                    show_error(_("已经没有下一话"), _("无法打开下一话"))
-                    return
+                local ok_call, err_call = pcall(refresh_session_books, sess, on_refreshed)
+                if not ok_call and not done then
+                    done = true
+                    close_busy(busy)
+                    show_error(err_call, _("无法打开下一话"))
                 end
-                next_idx = sess.index + 1
-                next_book = sess.books[next_idx] or nb
-                next_title = chapter_display_title(sess.series_title, next_book.text or _("下一话"))
-                proceed(next_book)
             end)
         end
     end
@@ -2079,7 +2153,11 @@ function kbpages.openBookshelf(plugin)
         local msg = T(_("请先在 设置 → 书源与进度源 完成「%1」连接"), kbsettings.getBookSourceLabel())
         UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
         plugin:showSettingsDialog(function()
-            kbpages.openBookshelf(plugin)
+            -- 设置页「关闭」也会回调 on_saved：只有当前书源已配置完整才重开书架，
+            -- 否则未填完就关闭会再次弹设置页形成死循环（与 openBookshelf 自身的「已配置」判断同一条件）
+            if kbsettings.isConfigured() then
+                kbpages.openBookshelf(plugin)
+            end
         end)
         return
     end
@@ -4445,6 +4523,12 @@ showCloudImport = function(plugin, opts)
             meta_text_cb = function(e) return e.meta_text or "" end,
             item_select_cb = function(g, entry) open_cloud_book(plugin, g, entry) end,
             item_hold_cb = function(g, entry) show_cloud_summary(entry) end,
+            -- 左上角显式返回键（默认汉堡图标无回调＝死按钮）：先 forget 再关闭本页
+            title_bar_left_icon = "back.top",
+            left_button_cb = function(g)
+                forget(g)
+                UIManager:close(g)
+            end,
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
@@ -5080,7 +5164,7 @@ function kbpages.showHomeMenu(plugin, grid)
                         UIManager:close(dialog)
                         plugin:showSettingsDialog(function()
                             kbpages.closeAll()
-                            kbpages.showHome(plugin)
+                            kbpages.openBookshelf(plugin)
                         end)
                     end,
                 },
@@ -6016,6 +6100,8 @@ end
 
 function kbpages.openLocalFile(plugin, path, opts)
     opts = opts or {}
+    -- 打开书籍即离开离线书架页：在途的后台联网探测回调失效，避免读者上方被强行重开书架
+    offline_probe_seq = offline_probe_seq + 1
     local old_session = reading_session
     local ctx = opts.chapter_context
     if ctx and ctx.book then
@@ -6048,6 +6134,7 @@ function kbpages.openLocalFile(plugin, path, opts)
     end
     if opts.preserve_return and return_state then
         -- 同一本书内切换到下一话：沿用最初的书架页面栈，只更新当前文档路径
+        local prev_file, prev_opened = return_state.file, return_state.opened
         return_state.file = path
         return_state.opened = false
         logger.info("KavitaBooks: chapter switch keeps return snapshot", tostring(path))
@@ -6060,6 +6147,9 @@ function kbpages.openLocalFile(plugin, path, opts)
         end)
         if not ok then
             reading_session = old_session
+            -- 切换失败：return_state 一并回滚，关闭旧话仍能按原快照返回书架
+            return_state.file = prev_file
+            return_state.opened = prev_opened
             logger.warn("KavitaBooks: switch chapter failed", tostring(err))
             show_error(err, _("无法打开下一话"))
         end
