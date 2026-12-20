@@ -35,11 +35,40 @@ function kbcover.cacheDir()
     return cache_dir
 end
 
+-- 通用 OPDS 缓存键里要丢掉的 query 参数（认证 / 签名 / 时间戳）：只丢这些；
+-- 其余 query（id、t 等可能有语义的参数）必须保留并参与哈希，否则 /cover?id=1 与 /cover?id=2 会互覆同一张图
+local OPDS_VOLATILE_QUERY = {
+    apikey = true, token = true, access_token = true, auth = true, key = true,
+    sig = true, signature = true, expires = true, expire = true, timestamp = true, ts = true, ["_"] = true,
+}
+
+-- 去掉 fragment 与上述参数，其余参数按参数名排序后拼回
+local function opds_cache_base(url)
+    local no_frag = url:match("^[^#]*") or url
+    local path, query = no_frag:match("^([^?]*)%?(.*)$")
+    if not path then return no_frag end
+    local kept = {}
+    for pair in query:gmatch("([^&]+)") do
+        local name = pair:match("^([^=]*)") or ""
+        if not OPDS_VOLATILE_QUERY[name:lower()] then
+            kept[#kept + 1] = pair
+        end
+    end
+    if #kept == 0 then return path end
+    table.sort(kept, function(a, b)
+        local an = a:match("^[^=]*") or a
+        local bn = b:match("^[^=]*") or b
+        if an ~= bn then return an < bn end
+        return a < b
+    end)
+    return path .. "?" .. table.concat(kept, "&")
+end
+
 function kbcover.keyFor(url)
     if type(url) ~= "string" then return nil end
-    -- 通用 OPDS：缓存键按去 query 的 URL 哈希，不含认证参数与时间戳 query
+    -- 通用 OPDS：缓存键按「去 fragment + 去认证 / 时间戳参数」的 URL 哈希
     if kbsettings.getBookSourceType and kbsettings.getBookSourceType() == "opds" then
-        local base = url:gsub("[?#].*$", "")
+        local base = opds_cache_base(url)
         local h = 5381
         for i = 1, #base do
             h = (h * 33 + base:byte(i)) % 2147483647
@@ -670,7 +699,9 @@ local function fetch_one(task)
         return true
     end
 
-    local original_headers = kbcover.requestHeaders(task.original_url)
+    -- 请求头在入队时算好（task.headers）：入队后切书源 / 改凭据不会让已排队任务带错头；
+    -- 每一跳重定向仍按原策略剥凭据
+    local original_headers = task.headers or kbcover.requestHeaders(task.original_url)
     local sensitive = KBClient.hasSensitiveKey(task.original_url, original_headers)
     local current_url = task.url
 
@@ -837,8 +868,9 @@ end
 local function dispatch(task, path, err)
     local callbacks = task.callbacks
     task.callbacks = {}
-    for _, cb in ipairs(callbacks) do
-        local ok, cerr = pcall(cb, path, err)
+    if task.cancelled then return end
+    for _, rec in ipairs(callbacks) do
+        local ok, cerr = pcall(rec.cb, path, err)
         if not ok then
             logger.dbg("KavitaBooks: cover async callback error", tostring(cerr))
         end
@@ -973,23 +1005,32 @@ end
 
 -- 入队一次封面下载；返回 false 表示本下载器不能处理（模块不可用 / 非 http(s) 地址），调用方应回退同步 download。
 -- on_done(path) 成功，on_done(nil, err) 失败；回调不会在 asyncFetch 内同步触发。
-function kbcover.asyncFetch(url, on_done)
+-- owner（可选）：发起方标识（页面对象等），kbcover.asyncCancel(owner) 按它取消。
+function kbcover.asyncFetch(url, on_done, owner)
     if type(url) ~= "string" or type(on_done) ~= "function" then return false end
     if not kbcover.asyncAvailable() then return false end
     local parsed = socketurl.parse(url)
     local scheme = parsed and parsed.scheme and parsed.scheme:lower()
     local base = basePath(url)
     if not base or (scheme ~= "http" and scheme ~= "https") then return false end
+    -- 请求头在入队时算好：之后切书源 / 改凭据不会让已排队任务带着旧头发出去
+    local headers = kbcover.requestHeaders(url)
     local cached = kbcover.getCached(url)
     if cached then
         -- 已缓存：不发请求，放进完成队列，下一次 asyncStep 回调 on_done(path)
-        async_done[#async_done + 1] = { url = url, path = cached, callbacks = { on_done } }
+        async_done[#async_done + 1] = {
+            url = url,
+            path = cached,
+            owner = owner,
+            callbacks = { { cb = on_done, owner = owner } },
+        }
         return true
     end
     local existing = async_by_url[url]
     if existing then
         -- 同一 URL 已在队列 / 进行中：只挂回调，不重复发请求
-        existing.callbacks[#existing.callbacks + 1] = on_done
+        existing.callbacks[#existing.callbacks + 1] = { cb = on_done, owner = owner }
+        existing.cancelled = nil
         return true
     end
     local now = async_socket.gettime()
@@ -997,13 +1038,57 @@ function kbcover.asyncFetch(url, on_done)
         url = url,
         original_url = url,
         base = base,
-        callbacks = { on_done },
+        headers = headers,
+        callbacks = { { cb = on_done, owner = owner } },
         started_at = now,
         last_progress_at = now,
     }
     async_by_url[url] = task
     async_queue[#async_queue + 1] = task
     return true
+end
+
+-- 取消某个 owner 的全部任务（关页 / 切源）：待启动与缓存命中的直接移除、不回调；
+-- 进行中的标记 cancelled：继续下载并落盘缓存，但 DONE 时不再回调。
+-- 同一 URL 被多个 owner 共用（去重）时只摘掉该 owner 的回调，其余 owner 不受影响。
+-- 返回被取消的任务数。
+function kbcover.asyncCancel(owner)
+    if owner == nil then return 0 end
+    local removed = 0
+    local function drop_owner(task)
+        local kept = {}
+        for _, rec in ipairs(task.callbacks or {}) do
+            if rec.owner ~= owner then kept[#kept + 1] = rec end
+        end
+        task.callbacks = kept
+        return #kept == 0
+    end
+    local keep = {}
+    for _, task in ipairs(async_queue) do
+        if drop_owner(task) then
+            if async_by_url[task.url] == task then async_by_url[task.url] = nil end
+            removed = removed + 1
+        else
+            keep[#keep + 1] = task
+        end
+    end
+    async_queue = keep
+    keep = {}
+    for _, task in ipairs(async_done) do
+        if drop_owner(task) then
+            removed = removed + 1
+        else
+            keep[#keep + 1] = task
+        end
+    end
+    async_done = keep
+    for _, task in ipairs(async_active) do
+        if drop_owner(task) then
+            task.cancelled = true
+            removed = removed + 1
+        end
+    end
+    return removed
 end
 
 -- 推进一次：派发完成队列 → 启动新任务 → 恢复就绪协程 → 超时清理。每次调用立即返回，不阻塞。

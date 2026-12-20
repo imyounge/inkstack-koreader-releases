@@ -5787,14 +5787,28 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                         text = _("删除本地文件"),
                         callback = function()
                             UIManager:close(dialog)
-                            local ok_rm = kbpages.deleteLocalBook(local_path)
-                            refresh_entry(item)
-                            m:refreshRows()
-                            refresh_parent_grid()
-                            UIManager:show(InfoMessage:new{
-                                text = ok_rm and _("已删除本地文件") or _("删除失败"),
-                                timeout = 2,
-                            })
+                            -- 删除不可恢复：与多选删除一致，先二次确认，确认后才删
+                            local confirm_dlg
+                            confirm_dlg = ConfirmBox:new{
+                                text = T(_("将删除 %1 个卷册的本地文件（不影响远端服务器），确定？"), 1),
+                                ok_text = _("删除"),
+                                ok_callback = function()
+                                    UIManager:close(confirm_dlg)
+                                    local ok_rm = kbpages.deleteLocalBook(local_path)
+                                    refresh_entry(item)
+                                    m:refreshRows()
+                                    refresh_parent_grid()
+                                    UIManager:show(InfoMessage:new{
+                                        text = ok_rm and _("已删除本地文件") or _("删除失败"),
+                                        timeout = 2,
+                                    })
+                                end,
+                                cancel_text = _("取消"),
+                                cancel_callback = function()
+                                    UIManager:close(confirm_dlg)
+                                end,
+                            }
+                            UIManager:show(confirm_dlg)
                         end,
                     },
                 })

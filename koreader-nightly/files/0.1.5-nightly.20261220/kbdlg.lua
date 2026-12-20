@@ -326,7 +326,7 @@ function kbdlg.runBatchDownload(kbpages, targets, opts)
                     target.entry.local_count = 1
                 end
             elseif book and book.download_url then
-                if util.pathExists(path) then os.remove(path) end
+                -- 不再先删旧文件：to_file 写临时文件后由 kbdownload.replaceFile 覆盖（.bak 防丢）
                 local expected = kbpages.parseSizeBytes(book.size)
                 toast:setTitle(T(_("正在下载 %1/%2：%3"), idx, total, kbpages._helpers.shorten_chars(book.text or "", 16)))
                 toast:setProgress(0, expected)

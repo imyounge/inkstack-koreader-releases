@@ -1605,6 +1605,15 @@ end
 
 -- 重建网格单元格 / 行索引（仅本地重排，不请求网络）
 function KbScrollGrid:_rebuildView()
+    -- 丢弃旧单元格前先释放已解码位图（C 内存不交给 Lua GC 终结器）
+    if self.cells then
+        for i = 1, #self.cells do
+            local cell = self.cells[i]
+            if cell and cell.cover_image and type(cell.unloadCover) == "function" then
+                cell:unloadCover()
+            end
+        end
+    end
     self.cells = {}
     self.cell_by_entry = {}
     self.row_bounds = {}
@@ -2167,7 +2176,7 @@ function KbScrollGrid:_startCoverLoad(cell)
     local ok = kbcover.asyncFetch(url, function(path)
         cell._cover_pending = false
         finish(path)
-    end)
+    end, self)
     if not ok then
         -- 下载器不可用（非 http(s) 地址 / 缺少 socket 或 ssl）：回退同步下载
         cell._cover_pending = false
@@ -2178,6 +2187,7 @@ end
 function KbScrollGrid:_coverTick()
     self.cover_timer = nil
     if self._closing or self._cover_paused then return end
+    self._cover_tick_n = (self._cover_tick_n or 0) + 1
     local pending = self.pending_covers
     if pending and #pending > 0 then
         local cell = table.remove(pending, 1)
@@ -2187,12 +2197,16 @@ function KbScrollGrid:_coverTick()
     end
     -- 每 tick 无条件推进一次下载器：立即返回，封面回调在本调用内同步执行
     kbcover.asyncStep()
-    if (self.pending_covers and #self.pending_covers > 0) or kbcover.asyncPending() > 0 then
-        self:_scheduleCoverTick()
-    elseif self._cover_dirty then
+    local local_left = self.pending_covers and #self.pending_covers > 0
+    -- 本地队列清空后立即刷屏（不再等全局 asyncPending 归零：别的页面 / 慢图不该憋住本页已就绪的封面）；
+    -- 本地队列还有待加载项时，每 8 个 tick（约 0.4 秒）刷一次
+    if self._cover_dirty and (not local_left or self._cover_tick_n % 8 == 0) then
         self._cover_dirty = false
         local menu = self.show_parent or self
         set_dirty_safe(menu, "ui")
+    end
+    if local_left or kbcover.asyncPending() > 0 then
+        self:_scheduleCoverTick()
     end
 end
 
@@ -2238,6 +2252,8 @@ function KbScrollGrid:onCloseWidget()
     end
     self.pending_covers = nil
     self._cover_dirty = false
+    -- 关页即取消本页排队的封面任务：回调不再回来（已下载的文件仍留在缓存）
+    kbcover.asyncCancel(self)
     -- 关闭时显式释放所有已解码封面
     if self.cells then
         for i = 1, #self.cells do
@@ -2333,6 +2349,8 @@ local function make_row_cover(w, h, fs)
             },
         },
     }
+    -- 释放封面后要换回创建时的占位容器（"…"），建表时先留一份引用
+    local placeholder = box[1]
     box.loaded = false
     function box:setCoverFile(path)
         -- 超大封面先换成按显示上限生成的缩小副本（.s.jpg）
@@ -2358,6 +2376,8 @@ local function make_row_cover(w, h, fs)
             pcall(function() self._image:free() end)
             self._image = nil
         end
+        -- 复位成占位容器：否则翻回旧页会绘制已释放的 ImageWidget
+        self[1] = placeholder
         self.loaded = false
     end
     -- 小封面右上角叠加已下载 ✓ 徽标
@@ -2508,7 +2528,7 @@ function KbListMenu:_queueVisibleCovers()
     for i = start, last do
         local item = self.item_table[i]
         if item and item.cover_url and item._coverbox and not item._cover_requested
-            and not item._cover_pending and not item._coverbox.loaded then
+            and not item._cover_pending and not item._cover_failed and not item._coverbox.loaded then
             item._cover_requested = true
             self.cover_queue[#self.cover_queue + 1] = item
         end
@@ -2526,38 +2546,65 @@ function KbListMenu:_scheduleCoverTick()
     UIManager:scheduleIn(0.05, self._cover_timer)
 end
 
+-- 条目是否在当前页（回调结束时判断要不要重新排队）
+local function item_on_page(self, item)
+    if not self.item_table then return false end
+    local perpage = self.perpage or self.items_per_page_default or 14
+    local first = ((self.page or 1) - 1) * perpage + 1
+    local last = math.min(#self.item_table, first + perpage - 1)
+    for i = first, last do
+        if self.item_table[i] == item then return true end
+    end
+    return false
+end
+
 function KbListMenu:_coverTick()
     self._cover_timer = nil
     if self._closing then return end
+    self._cover_tick_n = (self._cover_tick_n or 0) + 1
     local item = table.remove(self.cover_queue or {}, 1)
-    if item and item._coverbox and item.cover_url and not item._cover_pending then
+    if item and item._coverbox and item.cover_url and not item._cover_pending
+        and not item._cover_failed and not item._coverbox.loaded then
         local url = item.cover_url
         local function finish(path)
+            -- 回调结束（成功 / 失败 / 因翻页丢弃）先复位在途标记
+            item._cover_pending = false
+            if path == nil then item._cover_failed = true end
             -- 关闭 / 条目已换封面 / 已翻到别的页（updateItems 已释放封面并复位 _cover_requested）：丢弃结果
-            if self._closing or item.cover_url ~= url or not item._cover_requested then return end
-            if path and item._coverbox and item._coverbox.setCoverFile then
-                item._coverbox:setCoverFile(path)
-                self._cover_dirty = true
+            if not self._closing and item.cover_url == url and item._cover_requested
+                and path and item._coverbox and item._coverbox.setCoverFile then
+                if item._coverbox:setCoverFile(path) then
+                    self._cover_dirty = true
+                else
+                    -- 封面已下载但无法解码：不再重试同一张图
+                    item._cover_failed = true
+                end
+            end
+            -- 翻走时在途、翻回来：重新排队（已失败的条目由 _queueVisibleCovers 跳过，不再无限重试）
+            if not self._closing and not item._cover_failed and item.cover_url
+                and item._coverbox and not item._coverbox.loaded and item_on_page(self, item) then
+                self:_queueVisibleCovers()
             end
         end
         item._cover_pending = true
         local ok = kbcover.asyncFetch(url, function(path)
-            item._cover_pending = false
             finish(path)
-        end)
+        end, self)
         if not ok then
             -- 下载器不可用：回退同步下载
-            item._cover_pending = false
             finish(kbcover.get(url))
         end
     end
     -- 每 tick 推进一次下载器：立即返回，封面回调在本调用内同步执行
     kbcover.asyncStep()
-    if (self.cover_queue and #self.cover_queue > 0) or kbcover.asyncPending() > 0 then
-        self:_scheduleCoverTick()
-    elseif self._cover_dirty then
+    local local_left = self.cover_queue and #self.cover_queue > 0
+    -- 本地队列清空后立即刷屏（不再等全局 asyncPending 归零）；本地队列非空时每 8 个 tick（约 0.4 秒）刷一次
+    if self._cover_dirty and (not local_left or self._cover_tick_n % 8 == 0) then
         self._cover_dirty = false
         set_dirty_safe(self, "ui")
+    end
+    if local_left or kbcover.asyncPending() > 0 then
+        self:_scheduleCoverTick()
     end
 end
 
@@ -2621,6 +2668,11 @@ end
 
 -- 刷新行内容（已下载标记等）并重绘当前页
 function KbListMenu:refreshRows()
+    -- 刷新后允许重试：清掉失败标记与已请求标记（在途任务仍由回调复位 _cover_pending）
+    for _, item in ipairs(self.item_table or {}) do
+        item._cover_failed = nil
+        item._cover_requested = nil
+    end
     self:_applySelectionState()
     self:updateItems(1)
 end
@@ -2749,6 +2801,7 @@ function KbListMenu:onCloseWidget()
         self._cover_timer = nil
     end
     self.cover_queue = {}
+    kbcover.asyncCancel(self)
     -- 关闭时释放所有行的小封面
     if self.item_table then
         for _, item in ipairs(self.item_table) do
