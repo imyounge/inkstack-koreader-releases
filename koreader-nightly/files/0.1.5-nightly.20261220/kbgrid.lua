@@ -298,9 +298,12 @@ function KbCell:init()
 end
 
 function KbCell:setCoverFile(path)
+    -- 超大封面先换成按显示上限生成的缩小副本（.s.jpg），避免每次显示都整图解码原图
+    local shown = path
+    pcall(function() shown = kbcover.displayCopy(path, kbcover.displayCapPx()) end)
     local ok, image = pcall(function()
         return ImageWidget:new{
-            file = path,
+            file = shown,
             width = self.inner_cover_w,
             height = self.inner_cover_h,
             scale_factor = 0,
@@ -321,6 +324,8 @@ end
 -- 滚出远处视口后释放已解码的封面，避免大库在 Kindle 上累积占用内存
 function KbCell:unloadCover()
     if not self.cover_image then return false end
+    -- 显式释放已解码位图：C 内存不交给 Lua GC 终结器（回收时机不可控）
+    pcall(function() self.cover_image:free() end)
     self.cover_image = nil
     self.cover_loaded = false
     self.cover_inner[1] = self.placeholder
@@ -546,6 +551,26 @@ end
 function KbCell:refreshOverlays()
     if not self.stack then return end
     self:updateReadInfo()
+    -- 输入未变化时直接返回：徽标 / 勾选框 / 进度控件只在签名变化时重建
+    local menu = self.menu
+    local selectable = false
+    if menu and menu.selection_mode then
+        local ok_sel, res = pcall(menu.isSelectable, menu, self.entry)
+        selectable = ok_sel and res and true or false
+    end
+    local pi, ri = self.progress_info, self.read_info
+    local sig = table.concat({
+        tostring(self.entry.local_count or 0),
+        tostring(pi and pi.ratio or "-"), tostring(pi and pi.text or "-"),
+        tostring(ri and ri.ratio or "-"), tostring(ri and ri.text or "-"),
+        tostring(menu and menu.selection_mode or false),
+        tostring(menu and menu.selected and menu.selected[self.entry] and true or false),
+        tostring(selectable),
+        tostring(menu and menu.view_mode or "-"),
+        tostring(self.check_holder and menu and menu.list_text_w or "-"),
+    }, "|")
+    if sig == self._ov_sig then return end
+    self._ov_sig = sig
     local items = {
         { widget = self.base_cover, ax = "center", ay = "center" },
     }
@@ -563,7 +588,6 @@ function KbCell:refreshOverlays()
         -- 通用 OPDS 不展示 Kavita 风格的云端/进度装饰（D-28）
         items[#items + 1] = { widget = self:buildBadge(count), ax = "right", ay = "top", dx = px(4), dy = px(4) }
     end
-    local menu = self.menu
     if self.check_holder then
         -- 列表模式：勾选框放行首单独一列（封面之前），不再压在封面上
         self.check_holder[1] = nil
@@ -2055,9 +2079,9 @@ function KbScrollGrid:_refreshCoverQueue()
     local view_h = sc.dimen.h or self.body_h_full
     local view_top = off - self.item_height
     local view_bottom = off + view_h + self.item_height
-    -- 释放远离视口（上下各 2 屏之外）的已解码封面，避免大库在 Kindle 上累积占用内存
-    local keep_top = off - 2 * view_h
-    local keep_bottom = off + 3 * view_h
+    -- 释放远离视口（上 1 屏之外 / 下 2 屏之外）的已解码封面，避免大库在 Kindle 上累积占用内存
+    local keep_top = off - view_h
+    local keep_bottom = off + 2 * view_h
     for i = 1, #self.cells do
         local cell = self.cells[i]
         if cell and not cell.is_header and cell.cover_image then
@@ -2162,6 +2186,15 @@ function KbScrollGrid:onCloseWidget()
     end
     self.pending_covers = nil
     self._cover_dirty = false
+    -- 关闭时显式释放所有已解码封面
+    if self.cells then
+        for i = 1, #self.cells do
+            local cell = self.cells[i]
+            if cell and cell.cover_image and type(cell.unloadCover) == "function" then
+                cell:unloadCover()
+            end
+        end
+    end
     if self.scroll then
         self.scroll:onCloseWidget()
     end
@@ -2250,9 +2283,12 @@ local function make_row_cover(w, h, fs)
     }
     box.loaded = false
     function box:setCoverFile(path)
+        -- 超大封面先换成按显示上限生成的缩小副本（.s.jpg）
+        local shown = path
+        pcall(function() shown = kbcover.displayCopy(path, kbcover.displayCapPx()) end)
         local ok, image = pcall(function()
             return ImageWidget:new{
-                file = path,
+                file = shown,
                 width = w - 2,
                 height = h - 2,
                 scale_factor = 0,
@@ -2261,8 +2297,16 @@ local function make_row_cover(w, h, fs)
         end)
         if not ok or not image then return false end
         self[1] = CenterContainer:new{ dimen = inner_d:copy(), image }
+        self._image = image
         self.loaded = true
         return true
+    end
+    function box:freeCover()
+        if self._image then
+            pcall(function() self._image:free() end)
+            self._image = nil
+        end
+        self.loaded = false
     end
     -- 小封面右上角叠加已下载 ✓ 徽标
     local stack = Stack:new{ dimen = Geom:new{ x = 0, y = 0, w = w, h = h }, items = {} }
@@ -2272,6 +2316,10 @@ local function make_row_cover(w, h, fs)
         local ok = box:setCoverFile(path)
         self.loaded = box.loaded
         return ok
+    end
+    function stack:freeCover()
+        box:freeCover()
+        self.loaded = box.loaded
     end
     function stack:setLocalCount(count)
         -- 始终显示云端状态徽标（0 = 云端图标，>0 = 云端+勾+可选数量）
@@ -2605,6 +2653,18 @@ end
 function KbListMenu:updateItems(select_number, no_recalculate_dimen)
     Menu.updateItems(self, select_number, no_recalculate_dimen)
     self:_updatePageBar()
+    -- 不在当前页的行释放已解码小封面；回到该页时由 _queueVisibleCovers 重新排队
+    if self.item_table then
+        local perpage = self.perpage or self.items_per_page_default or 14
+        local first = ((self.page or 1) - 1) * perpage + 1
+        local last = first + perpage - 1
+        for i, item in ipairs(self.item_table) do
+            if (i < first or i > last) and item and item._coverbox and item._coverbox.freeCover then
+                item._coverbox:freeCover()
+                item._cover_requested = false
+            end
+        end
+    end
     -- 多选模式下底部页码条被操作栏替换，把页码写进标题副标题，翻页后也能看到当前位置
     if self.selection_mode then
         self:_updateTitleSubtitle()
@@ -2619,6 +2679,14 @@ function KbListMenu:onCloseWidget()
         self._cover_timer = nil
     end
     self.cover_queue = {}
+    -- 关闭时释放所有行的小封面
+    if self.item_table then
+        for _, item in ipairs(self.item_table) do
+            if item and item._coverbox and item._coverbox.freeCover then
+                item._coverbox:freeCover()
+            end
+        end
+    end
     if Menu.onCloseWidget then Menu.onCloseWidget(self) end
 end
 

@@ -266,4 +266,147 @@ function kbcover.clearCache()
     return removed
 end
 
+------------------------------------------------------------------------
+-- 显示用缩小副本：超大封面第一次显示时按显示上限生成一份缩小副本（.s.jpg），之后复用。
+-- 目的：Kindle 内存小，避免每次显示都把原始大图整图解码后再缩到单元格大小。
+------------------------------------------------------------------------
+local HEADER_BYTES = 64 * 1024
+
+local function be16(s, i)
+    local a, b = s:byte(i, i + 1)
+    if not a or not b then return nil end
+    return a * 256 + b
+end
+
+local function le16(s, i)
+    local a, b = s:byte(i, i + 1)
+    if not a or not b then return nil end
+    return b * 256 + a
+end
+
+local function be32(s, i)
+    local a, b, c, d = s:byte(i, i + 3)
+    if not a or not b or not c or not d then return nil end
+    return ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+local function png_size(head)
+    if head:sub(1, 8) ~= "\137PNG\r\n\26\n" then return nil end
+    if head:sub(13, 16) ~= "IHDR" then return nil end
+    local w, h = be32(head, 17), be32(head, 21)
+    if not w or not h or w < 1 or h < 1 then return nil end
+    return w, h
+end
+
+local function gif_size(head)
+    if head:sub(1, 3) ~= "GIF" then return nil end
+    local w, h = le16(head, 7), le16(head, 9)
+    if not w or not h or w < 1 or h < 1 then return nil end
+    return w, h
+end
+
+-- JPEG：SOI 之后逐段走标记；SOF0–SOF3 / SOF5–SOF7 / SOF9–SOF11 / SOF13–SOF15 携带宽高
+local function jpeg_size(head)
+    if head:sub(1, 2) ~= "\255\216" then return nil end
+    local n = #head
+    local i = 3
+    while i + 1 <= n do
+        if head:byte(i) ~= 0xFF then
+            i = i + 1
+        else
+            local marker = head:byte(i + 1)
+            if marker == 0xFF then
+                i = i + 1 -- 填充字节
+            elseif marker == 0x00 or marker == 0x01 or marker == 0xD8 or (marker >= 0xD0 and marker <= 0xD7) then
+                i = i + 2 -- 无长度字段的标记
+            else
+                local len = be16(head, i + 2)
+                if not len or len < 2 then return nil end
+                if (marker >= 0xC0 and marker <= 0xC3) or (marker >= 0xC5 and marker <= 0xC7)
+                    or (marker >= 0xC9 and marker <= 0xCB) or (marker >= 0xCD and marker <= 0xCF) then
+                    local h = be16(head, i + 5)
+                    local w = be16(head, i + 7)
+                    if not w or not h or w < 1 or h < 1 then return nil end
+                    return w, h
+                end
+                if marker == 0xDA then return nil end -- 已到扫描数据，仍无 SOF
+                i = i + 2 + len
+            end
+        end
+    end
+    return nil
+end
+
+-- 纯 Lua 读文件头得到原始像素宽高（不解码）；读不到 / 不支持的格式（WebP 等）返回 nil
+function kbcover.imageSize(path)
+    if type(path) ~= "string" or path == "" then return nil end
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local head = f:read(HEADER_BYTES) or ""
+    f:close()
+    if #head < 10 then return nil end
+    local w, h = png_size(head)
+    if w then return w, h end
+    w, h = jpeg_size(head)
+    if w then return w, h end
+    w, h = gif_size(head)
+    if w then return w, h end
+    return nil
+end
+
+-- 显示副本长边上限（像素）：大屏放宽到 1200，小屏保底 720
+function kbcover.displayCapPx()
+    local Screen = require("device").screen
+    return math.min(1200, math.max(720, math.floor(math.max(Screen:getWidth(), Screen:getHeight()) * 0.5)))
+end
+
+-- 默认缩小实现（测试可整体替换 kbcover._shrink）：按给定尺寸渲染后另存为 JPEG
+-- 注意：KOReader 的 Blitbuffer:writeJPG 成功时不返回值（编码失败会抛错），
+-- 所以是否成功以目标文件是否存在且非空为准；失败时删掉可能残留的半成品。
+function kbcover._shrink(src, dst, fw, fh)
+    local ok, res = pcall(function()
+        local RenderImage = require("ui/renderimage")
+        local bb = RenderImage:renderImageFile(src, false, fw, fh)
+        if not bb then return false end
+        local wok = pcall(bb.writeJPG, bb, dst, 85)
+        bb:free()
+        local attr = wok and lfs.attributes(dst)
+        if not attr or attr.mode ~= "file" or (attr.size or 0) <= 0 then
+            os.remove(dst)
+            return false
+        end
+        return true
+    end)
+    return ok and res == true
+end
+
+-- 返回用于显示的封面路径：超大图首次显示时生成 <base>.s.jpg 缩小副本并复用；其余情况原样返回
+function kbcover.displayCopy(path, cap)
+    if type(path) ~= "string" or path == "" then return path end
+    if type(cap) ~= "number" or cap < 1 then return path end
+    local ext = path:match("%.([%w]+)$")
+    if not ext then return path end
+    ext = ext:lower()
+    if ext ~= "jpg" and ext ~= "jpeg" and ext ~= "png" then return path end
+    local w, h = kbcover.imageSize(path)
+    if not w or not h then return path end
+    local long = math.max(w, h)
+    if long <= cap then return path end
+    local long_out = math.floor(cap)
+    local s = long_out / long
+    local fw, fh
+    if w >= h then
+        fw = long_out
+        fh = math.max(1, math.floor(h * s + 0.5))
+    else
+        fh = long_out
+        fw = math.max(1, math.floor(w * s + 0.5))
+    end
+    local dst = path:gsub("%.[%w]+$", "") .. ".s.jpg"
+    local attr = lfs.attributes(dst)
+    if attr and attr.mode == "file" and (attr.size or 0) > 0 then return dst end
+    if kbcover._shrink(path, dst, fw, fh) then return dst end
+    return path
+end
+
 return kbcover
