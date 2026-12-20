@@ -1303,6 +1303,10 @@ function KbScrollGrid:_buildSelBar()
     local download_candidates = 0
     for i = 1, #self.cells do
         local cell = self.cells[i]
+        -- 已选项先补刷陈旧的本地状态，保证「下载本地 (N)」「删除本地 (N)」计数准确
+        if cell and self.selected[cell.entry] and cell._local_stale then
+            self:_refreshCellLocalStatus(cell)
+        end
         if self:isSelectable(cell.entry) then
             loaded_selectable = loaded_selectable + 1
             if self.selected[cell.entry] then
@@ -1498,28 +1502,50 @@ function KbScrollGrid:setSelectionMode(on)
     set_dirty_safe(self, "ui")
 end
 
+-- 刷新单个单元格的本地状态（本地数量 / 阅读进度 / 副标题 + 覆盖层）
+function KbScrollGrid:_refreshCellLocalStatus(cell)
+    if not cell or cell.is_header then return end
+    local e = cell.entry
+    if e and (e.kind == "series" or e.kind == "book") then
+        if self.local_count_cb then
+            e.local_count = self.local_count_cb(e) or 0
+        end
+        if self.read_progress_cb then
+            e._read_ratio = self.read_progress_cb(e)
+        end
+        if self.meta_text_cb then
+            e.meta_text = self.meta_text_cb(e)
+            if cell.updateMeta then cell:updateMeta() end
+        end
+        if cell.updateReadRow then cell:updateReadRow() end
+        cell:refreshOverlays()
+    end
+    cell._local_stale = false
+end
+
+-- 本地状态刷新只覆盖视口附近（上下各多一行，与 _refreshCoverQueue 的视口判定一致）的单元格；
+-- 窗口外的只标记为陈旧，等进入视口（_refreshCoverQueue）或被选中（_buildSelBar）时再刷新，
+-- 避免大列表上每次刷新都全量扫目录 / 读 sidecar。
 function KbScrollGrid:refreshLocalStatus()
     if not self.local_count_cb and not self.read_progress_cb then return end
+    local sc = self.scroll
+    local off = sc and sc._scroll_offset_y or 0
+    local view_h = (sc and sc.dimen and sc.dimen.h) or self.body_h_full
+    local view_top = off - self.item_height
+    local view_bottom = off + view_h + self.item_height
     for i = 1, #self.cells do
         local cell = self.cells[i]
         if cell and not cell.is_header then
-            local e = cell.entry
-            if e.kind == "series" or e.kind == "book" then
-                if self.local_count_cb then
-                    e.local_count = self.local_count_cb(e) or 0
-                end
-                if self.read_progress_cb then
-                    e._read_ratio = self.read_progress_cb(e)
-                end
-                if self.meta_text_cb then
-                    e.meta_text = self.meta_text_cb(e)
-                    if cell.updateMeta then cell:updateMeta() end
-                end
-                if cell.updateReadRow then cell:updateReadRow() end
-                cell:refreshOverlays()
+            local row_idx = cell.row_idx or (math.floor((i - 1) / self.nb_cols) + 1)
+            local rb = self.row_bounds[row_idx]
+            if (not rb) or (rb.content_bottom >= view_top and rb.content_top <= view_bottom) then
+                self:_refreshCellLocalStatus(cell)
+            else
+                cell._local_stale = true
             end
         end
     end
+    self._local_refreshed = true
     if self.selection_mode then
         self:_updateSelBar()
     else
@@ -1833,6 +1859,8 @@ function KbScrollGrid:_appendItems(up_to)
                     dimen = Geom:new{ x = 0, y = 0, w = self.item_width, h = self.item_height },
                 }
                 cell.row_idx = row_idx
+                -- 网格已做过一次视口刷新后，新追加的单元格先标记为陈旧，进入视口时再刷新
+                if self._local_refreshed then cell._local_stale = true end
                 self.cells[i] = cell
                 self.cell_by_entry[entry] = cell
                 table.insert(cur_row, cell)
@@ -2095,11 +2123,15 @@ function KbScrollGrid:_refreshCoverQueue()
     local pending = {}
     for i = 1, #self.cells do
         local cell = self.cells[i]
-        if cell and not cell.is_header and not cell.cover_loaded and cell.cover_url and cell.cover_url ~= "" then
+        if cell and not cell.is_header then
             local row_idx = cell.row_idx or (math.floor((i - 1) / self.nb_cols) + 1)
             local rb = self.row_bounds[row_idx]
             if rb and rb.content_bottom >= view_top and rb.content_top <= view_bottom then
-                pending[#pending + 1] = cell
+                -- 刚滚进视口的单元格：本地状态此前只标记为陈旧，这里补刷一次
+                if cell._local_stale then self:_refreshCellLocalStatus(cell) end
+                if not cell.cover_loaded and cell.cover_url and cell.cover_url ~= "" then
+                    pending[#pending + 1] = cell
+                end
             end
         end
     end

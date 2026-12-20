@@ -609,6 +609,18 @@ function kbsettings.setToolbarSearch(on)
     get():flush()
 end
 
+-- 封面缓存上限（MB）：50 / 100（默认）/ 200 / 0（不限）；其余值（含 nil）一律回退 100
+function kbsettings.getCoverCacheLimitMB()
+    local v = get():readSetting("cover_cache_limit_mb")
+    if v == 50 or v == 200 or v == 0 then return v end
+    return 100
+end
+
+function kbsettings.setCoverCacheLimitMB(v)
+    get():saveSetting("cover_cache_limit_mb", (v == 50 or v == 200 or v == 0) and v or 100)
+    get():flush()
+end
+
 -- 从 Kavita 系列打开的阅读上下文，用于 KOReader 重启后仍能识别「下一话」。
 -- 只持久化安全字段：绝不保存 download_url / cover / href / api key。
 local function clean_book_for_disk(b)

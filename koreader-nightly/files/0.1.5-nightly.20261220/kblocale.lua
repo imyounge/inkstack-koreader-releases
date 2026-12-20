@@ -378,7 +378,6 @@ local M = {
     ["清空"] = "Clear",
     ["清空阅读统计"] = "Clear reading stats",
     ["清除全部本地下载"] = "Clear all local downloads",
-    ["清除封面缓存"] = "Clear cover cache",
     ["状态："] = "Status:",
     ["用户名（x-auth-user）"] = "Username (x-auth-user)",
     ["留在此页"] = "Stay here",
@@ -566,5 +565,9 @@ local M = {
     ["大"] = "Large",
     ["工具栏显示搜索与过滤：%1"] = "Show search & filter in toolbar: %1",
     ["点按选择 · 点空白处退出"] = "Tap to select · tap blank space to exit",
+    ["封面缓存上限：%1"] = "Cover cache limit: %1",
+    ["不限"] = "Unlimited",
+    ["%1 MB"] = "%1 MB",
+    ["清除封面缓存（%1 个文件 · %2）"] = "Clear cover cache (%1 files · %2)",
 }
 return M

@@ -114,6 +114,12 @@ local function image_kind(path)
     return nil
 end
 
+-- 封面缓存上限检查的累计量：每累计写入 ≥ 2 MB 或每成功 8 次下载，就按设置里的上限清理一次
+local LIMIT_CHECK_BYTES = 2 * 1024 * 1024
+local LIMIT_CHECK_COUNT = 8
+local limit_pending_bytes = 0
+local limit_pending_count = 0
+
 -- 同步下载封面到缓存；成功返回本地路径
 function kbcover.download(url)
     local parsed = socketurl.parse(url)
@@ -198,6 +204,13 @@ function kbcover.download(url)
             local renamed, err = os.rename(tmp, dest)
             if renamed then
                 logger.dbg("KavitaBooks: cover cached", dest)
+                limit_pending_bytes = limit_pending_bytes + written
+                limit_pending_count = limit_pending_count + 1
+                if limit_pending_bytes >= LIMIT_CHECK_BYTES or limit_pending_count >= LIMIT_CHECK_COUNT then
+                    limit_pending_bytes = 0
+                    limit_pending_count = 0
+                    kbcover.enforceLimit(kbsettings.getCoverCacheLimitMB() * 1024 * 1024)
+                end
                 return dest
             end
             util.removeFile(tmp)
@@ -264,6 +277,87 @@ function kbcover.clearCache()
         end
     end
     return removed
+end
+
+-- 统计封面缓存目录里的普通文件（跳过 .tmp 临时文件）：返回 文件数, 总字节
+function kbcover.cacheUsage()
+    local dir = kbcover.cacheDir()
+    if lfs.attributes(dir, "mode") ~= "directory" then return 0, 0 end
+    local count, bytes = 0, 0
+    local ok, iter, state = pcall(lfs.dir, dir)
+    if not ok then return 0, 0 end
+    for name in iter, state do
+        if name ~= "." and name ~= ".." and not name:match("%.tmp$") then
+            local attr = lfs.attributes(dir .. "/" .. name)
+            if attr and attr.mode == "file" then
+                count = count + 1
+                bytes = bytes + (attr.size or 0)
+            end
+        end
+    end
+    return count, bytes
+end
+
+-- 封面缓存上限：总字节超过 limit_bytes 时按修改时间从旧到新删除（相同时间按文件名），
+-- 直到总字节 ≤ math.floor(limit_bytes * 0.8)；limit_bytes <= 0 表示不限，直接返回 0。
+-- 删除 <base>.<ext> 时顺带删除同名的 <base>.s.jpg 显示副本（不计入返回的删除数）。
+-- 返回删除的文件数；内部 pcall 保护，失败只记日志。
+function kbcover.enforceLimit(limit_bytes)
+    if type(limit_bytes) ~= "number" or limit_bytes <= 0 then return 0 end
+    local ok, removed = pcall(function()
+        local dir = kbcover.cacheDir()
+        if lfs.attributes(dir, "mode") ~= "directory" then return 0 end
+        local names = {}
+        local ok_iter, iter, state = pcall(lfs.dir, dir)
+        if not ok_iter then return 0 end
+        for name in iter, state do
+            if name ~= "." and name ~= ".." and not name:match("%.tmp$") then
+                names[#names + 1] = name
+            end
+        end
+        local files, total = {}, 0
+        for _, name in ipairs(names) do
+            local attr = lfs.attributes(dir .. "/" .. name)
+            if attr and attr.mode == "file" then
+                local size = attr.size or 0
+                files[#files + 1] = {
+                    path = dir .. "/" .. name,
+                    name = name,
+                    size = size,
+                    mtime = attr.modification or 0,
+                }
+                total = total + size
+            end
+        end
+        local target = math.floor(limit_bytes * 0.8)
+        if total <= target then return 0 end
+        table.sort(files, function(a, b)
+            if a.mtime ~= b.mtime then return a.mtime < b.mtime end
+            return a.name < b.name
+        end)
+        local removed = 0
+        for _, f in ipairs(files) do
+            if total <= target then break end
+            if os.remove(f.path) then
+                removed = removed + 1
+                total = total - f.size
+                local base = f.name:match("^(.+)%.[%w]+$")
+                local side = base and (dir .. "/" .. base .. ".s.jpg")
+                if side and side ~= f.path then
+                    local side_attr = lfs.attributes(side)
+                    if side_attr and side_attr.mode == "file" and os.remove(side) then
+                        total = total - (side_attr.size or 0)
+                    end
+                end
+            end
+        end
+        return removed
+    end)
+    if not ok then
+        logger.dbg("KavitaBooks: cover cache enforceLimit failed", tostring(removed))
+        return 0
+    end
+    return removed or 0
 end
 
 ------------------------------------------------------------------------
@@ -404,7 +498,15 @@ function kbcover.displayCopy(path, cap)
     end
     local dst = path:gsub("%.[%w]+$", "") .. ".s.jpg"
     local attr = lfs.attributes(dst)
-    if attr and attr.mode == "file" and (attr.size or 0) > 0 then return dst end
+    if attr and attr.mode == "file" and (attr.size or 0) > 0 then
+        -- 副本比原图旧（原图重新下载过）：先删掉旧副本再重新生成，避免继续显示旧封面
+        local src_attr = lfs.attributes(path)
+        local src_mtime = src_attr and src_attr.modification
+        if not (src_mtime and attr.modification and attr.modification < src_mtime) then
+            return dst
+        end
+        os.remove(dst)
+    end
     if kbcover._shrink(path, dst, fw, fh) then return dst end
     return path
 end
