@@ -839,27 +839,96 @@ end
 
 -- 冲突弹窗：使用本机 / 使用远端。UI 不可用（无头/异常）时安全默认不覆盖，冲突保持待决。
 -- cb(choice_or_nil, reason)：choice ∈ "local" / "remote" / nil；nil 表示未决。
-function kbwebdavsync.promptConflictChoice(docHash, local_rec, remote_rec, ui, cb)
+function kbwebdavsync.promptConflictChoice(docHash, local_rec, remote_rec, ui, cb, opts)
+    opts = opts or {}
     local ok_u, UIManager = pcall(require, "ui/uimanager")
-    if not ok_u or not UIManager then
+    local has_reader = type(ui) == "table" and ui.document ~= nil
+    if not ok_u or not UIManager or not has_reader then
+        -- 无 UI 模块或已无阅读器上下文（书已关闭）：不弹任何东西，冲突保持待决（与旧契约一致）
         logger.info("KavitaBooks: progress conflict pending (no UI)", tostring(docHash):sub(1, 8))
         if cb then cb(nil, "no_ui") end
         return
     end
+    -- 书名：优先文档标题，其次文件名（不含路径）；都拿不到时给占位。不写日志。
+    local book_title
+    pcall(function()
+        if ui.doc_settings and ui.doc_settings.readSetting then
+            local t = ui.doc_settings:readSetting("title")
+            if type(t) == "string" and t ~= "" then book_title = t end
+        end
+    end)
+    if not book_title then
+        local file
+        pcall(function() file = ui.document and ui.document.file end)
+        if type(file) == "string" and file ~= "" then book_title = file:match("([^/]+)$") end
+    end
+    if type(book_title) ~= "string" or book_title == "" then book_title = _("未知书名") end
+    local function pct_text(rec)
+        local p = tonumber(rec and rec.percentage)
+        if not p then return "--" end
+        if p < 0 then p = 0 elseif p > 1 then p = 1 end
+        return string.format("%d%%", math.floor(p * 100 + 0.5))
+    end
+    local function time_text(ts)
+        ts = tonumber(ts)
+        if not ts or ts <= 0 then return "--" end
+        return os.date("%Y-%m-%d %H:%M:%S", ts)
+    end
+    local reason_text
+    if opts.reason == "same_endpoint_equal_ts" then
+        reason_text = _("同端点时间戳相同但内容不同")
+    elseif opts.reason == "endpoint_changed_equal_ts" then
+        reason_text = _("换端点后时间戳相同")
+    else
+        reason_text = _("时间戳相同但内容不同")
+    end
+    -- 正文：书名 + 本机/远端进度 % + 双方 updated_at + 触发原因
+    local body = table.concat({
+        _("书名：") .. book_title,
+        T(_("本机进度：%1"), pct_text(local_rec)),
+        T(_("远端进度：%1"), pct_text(remote_rec)),
+        T(_("本机更新时间：%1"), time_text(local_rec and local_rec.updated_at)),
+        T(_("远端更新时间：%1"), time_text(remote_rec and remote_rec.updated_at)),
+        T(_("原因：%1"), reason_text),
+    }, "\n")
     local ButtonDialog = require("ui/widget/buttondialog")
     local dialog
-    local function finish(choice)
+    local function finish(choice, why)
         UIManager:close(dialog)
-        if cb then cb(choice) end
+        if cb then cb(choice, why) end
     end
     dialog = ButtonDialog:new{
-        title = _("阅读进度冲突"),
+        title = _("阅读进度冲突") .. "\n" .. body,
         buttons = {
-            { { text = _("使用本机"), callback = function() finish("local") end } },
-            { { text = _("使用远端"), callback = function() finish("remote") end } },
+            { { text = _("使用本机"), callback = function() finish("local", "chosen") end } },
+            { { text = _("使用远端"), callback = function() finish("remote", "chosen") end } },
+            -- 稍后决定：不写入任何一端、不改状态，冲突保持待决
+            { { text = _("稍后决定"), callback = function() finish(nil, "later") end } },
         },
     }
     UIManager:show(dialog)
+end
+
+-- FR-26 ④ 共用入口：弹窗 → 用户选择 → 落地并核对结果（pullOnOpen / 队列推送 / 立即推送三处复用）。
+-- 「稍后决定」、无 UI、书已关闭：什么都不做，不写入任何一端，冲突保持待决。
+-- 落地失败（applyConflictChoice 返回 nil 或非成功状态）：提示错误、保持原状态，绝不当作成功。
+function kbwebdavsync.resolveConflict(docHash, local_rec, remote_rec, ui, opts)
+    opts = opts or {}
+    kbwebdavsync.promptConflictChoice(docHash, local_rec, remote_rec, ui, function(choice)
+        if choice ~= "local" and choice ~= "remote" then
+            logger.info("KavitaBooks: progress conflict kept pending", tostring(docHash):sub(1, 8))
+            return
+        end
+        local result, err, code = kbwebdavsync.applyConflictChoice(choice, docHash, local_rec, remote_rec, ui)
+        local landed = type(result) == "table"
+            and (choice == "remote" or result.status == "ok" or result.status == "already_synced")
+        if not landed then
+            local why = err or (type(result) == "table" and result.status) or _("未知错误")
+            logger.warn("KavitaBooks: progress conflict choice failed", tostring(docHash):sub(1, 8),
+                tostring(choice), tostring(why), tostring(code))
+            show_status(T(_("进度冲突处理失败：%1"), tostring(why)), 3)
+        end
+    end, { reason = opts.reason })
 end
 
 local function schedule_push(plugin, delay)
@@ -961,13 +1030,7 @@ function kbwebdavsync.pullOnOpen(plugin)
         local remote = res.remote or res.record
         local decision = kbwebdavsync.evaluateConflict(meta, local_rec, remote)
         if decision.decision == "choose" then
-            kbwebdavsync.promptConflictChoice(docHash, local_rec, remote, ui, function(choice)
-                if choice == "local" then
-                    kbwebdavsync.applyConflictChoice("local", docHash, local_rec, remote, ui)
-                elseif choice == "remote" then
-                    kbwebdavsync.applyConflictChoice("remote", docHash, local_rec, remote, ui)
-                end
-            end)
+            kbwebdavsync.resolveConflict(docHash, local_rec, remote, ui, { reason = decision.reason })
         end
         if runtime.state and runtime.state.doc_hash == docHash then
             runtime.state.baseline = { progress = snap.progress, percentage = snap.percentage }
@@ -1178,16 +1241,8 @@ local function drain_one(plugin, opts)
             local decision = kbwebdavsync.evaluateConflict(meta, item, rec)
             if decision.decision == "choose" then
                 -- 端点切换后的未决冲突：弹窗选择；UI 不可用则保持待决，不静默采纳远端。
-                kbwebdavsync.promptConflictChoice(item.document, item, rec,
-                    runtime.state and runtime.state.ui, function(choice)
-                        if choice == "local" then
-                            kbwebdavsync.applyConflictChoice("local", item.document, item, rec,
-                                runtime.state and runtime.state.ui)
-                        elseif choice == "remote" then
-                            kbwebdavsync.applyConflictChoice("remote", item.document, item, rec,
-                                runtime.state and runtime.state.ui)
-                        end
-                    end)
+                kbwebdavsync.resolveConflict(item.document, item, rec,
+                    runtime.state and runtime.state.ui, { reason = decision.reason })
             end
             -- 同端点 equal_no_retry：**保持本机、不覆盖、不重试**（与拉取路径 pullOnOpen 一致），
             -- 不再把远端记录写进本机 meta；冲突保持待决，等本机进度变化、时间戳分出新旧后再推。
@@ -1285,16 +1340,8 @@ function kbwebdavsync.pushCurrent(plugin, opts)
             local meta = kbwebdavsync.getLocalMeta(snap.document)
             local decision = kbwebdavsync.evaluateConflict(meta, snap, rec)
             if decision.decision == "choose" then
-                kbwebdavsync.promptConflictChoice(snap.document, snap, rec,
-                    runtime.state and runtime.state.ui, function(choice)
-                        if choice == "local" then
-                            kbwebdavsync.applyConflictChoice("local", snap.document, snap, rec,
-                                runtime.state and runtime.state.ui)
-                        elseif choice == "remote" then
-                            kbwebdavsync.applyConflictChoice("remote", snap.document, snap, rec,
-                                runtime.state and runtime.state.ui)
-                        end
-                    end)
+                kbwebdavsync.resolveConflict(snap.document, snap, rec,
+                    runtime.state and runtime.state.ui, { reason = decision.reason })
             end
             -- 同端点 equal_no_retry：**保持本机、不覆盖、不重试**（与拉取路径 pullOnOpen 一致），
             -- 不再把远端记录写进本机 meta；冲突保持待决，等本机进度变化、时间戳分出新旧后再推。

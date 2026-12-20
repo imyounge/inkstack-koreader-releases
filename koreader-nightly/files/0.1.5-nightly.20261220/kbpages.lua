@@ -3090,6 +3090,8 @@ local function generic_download_and_open(plugin, series_title, book, opts)
         kbpages.openLocalFile(plugin, existing_path, opts)
         return
     end
+    -- 本机可读分支之后、联网下载之前：离线时只给轻提示
+    if not guardOnlineAction("download") then return end
     NetworkMgr:runWhenConnected(function()
         local toast = show_progress_toast(T(_("正在下载：%1"), book.title or book.text or ""), nil)
         local grid = opts.grid
@@ -4465,6 +4467,7 @@ end
 
 showCloudImport = function(plugin, opts)
     opts = opts or {}
+    if not guardOnlineAction("cloud_import") then return end
     NetworkMgr:runWhenConnected(function()
         if not kbsettings.isCloudSyncConfigured() then
             show_error(_("请先在设置中配置云同步目录 WebDAV 根 URL"))
@@ -5506,6 +5509,7 @@ function kbpages.openSeries(plugin, series_item, opts)
         show_error(_("缺少系列地址"))
         return
     end
+    if not guardOnlineAction("remote_browse") then return end
     NetworkMgr:runWhenConnected(function()
         local busy = show_busy(T(_("正在加载「%1」…"), series_item.text or ""))
         local feed, err = kbopds.fetchFeed(url)
@@ -6031,6 +6035,8 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
         end
     end
 
+    -- 本机可读分支之后、联网下载之前：离线时只给轻提示
+    if not guardOnlineAction("download") then return end
     NetworkMgr:runWhenConnected(function()
         local expected = parse_size_bytes(book.size)
         local toast = show_progress_toast(T(_("正在下载：%1"), book.text or ""), expected)
