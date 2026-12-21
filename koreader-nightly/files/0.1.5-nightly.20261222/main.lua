@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261222"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 511098
+local PLUGIN_VERSION_CODE = 511176
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -1822,6 +1822,23 @@ function KavitaBooks:showSettingsDialog(on_saved, state)
         orig_configured = kbsettings.isConfigured(),
     }
     local hub
+    -- SimpleUI 原生面板会把 ButtonDialog 接管成 SUIWindow 横向分页，滚动偏移始终为 0；
+    -- 这里仅在其窗口确为栈顶时读取/恢复页码，未安装或未接管时保持原生 ButtonDialog 滚动逻辑。
+    local function current_sui_sheet_window()
+        local ok, SUIWindow = pcall(require, "engines/sui_window")
+        if not ok or type(SUIWindow) ~= "table" then return nil end
+        local instances = SUIWindow._open_instances
+        local stack = UIManager._window_stack
+        if type(instances) ~= "table" or type(stack) ~= "table" then return nil end
+        local top = stack[#stack]
+        local top_widget = top and top.widget
+        if not top_widget then return nil end
+        for i = #instances, 1, -1 do
+            local win = instances[i]
+            if win and win._wrapper == top_widget then return win end
+        end
+        return nil
+    end
     local function remember_scroll()
         if hub and type(hub.getScrolledOffset) == "function" then
             local off = hub:getScrolledOffset()
@@ -1829,6 +1846,12 @@ function KavitaBooks:showSettingsDialog(on_saved, state)
                 state.scroll_x = off.x or 0
                 state.scroll_y = off.y
             end
+        end
+        local sheet = current_sui_sheet_window()
+        if sheet and type(sheet._current_page) == "number" and sheet._current_page > 1 then
+            state.sui_page = sheet._current_page
+        else
+            state.sui_page = nil
         end
     end
     local function close_hub()
@@ -2128,6 +2151,18 @@ function KavitaBooks:showSettingsDialog(on_saved, state)
         hub:setScrolledOffset({ x = state.scroll_x or 0, y = state.scroll_y })
     end
     UIManager:show(hub)
+    if type(state.sui_page) == "number" and state.sui_page > 1 then
+        local sheet = current_sui_sheet_window()
+        if sheet and type(sheet._total_pages) == "number" then
+            local page = math.max(1, math.min(state.sui_page, sheet._total_pages))
+            if sheet._current_page ~= page then
+                sheet._current_page = page
+                if type(sheet._repaint) == "function" then
+                    pcall(function() sheet:_repaint() end)
+                end
+            end
+        end
+    end
 end
 
 -- 关闭书籍时触发：若这本书是从 Kavita 书架打开的，稍后回到书架并恢复上次页面/位置。

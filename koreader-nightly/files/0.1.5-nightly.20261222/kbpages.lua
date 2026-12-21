@@ -73,6 +73,8 @@ kbpages.waitEpdc = wait_epdc
 
 -- 记录本模块显示过的窗口，打开书前统一关闭
 local open_widgets = {}
+-- 首次在线加载首页时的占位根页（让启动首帧就显示墨栈，而不是留白或露出 FileManager/SimpleUI）
+local loading_page = nil
 -- 记录当前打开过的 Kavita 页面栈（首页 → 资料库 → 卷册），用于退出书籍后恢复原页面/位置
 local view_stack = {}
 -- 从 Kavita 打开书籍后的返回上下文（仅内存态；重启 KOReader 自动失效）
@@ -174,16 +176,58 @@ function kbpages.seriesKeyFor(item, opts)
     return kbpages.normalizeSeriesKey(extract_series_id(item))
 end
 
+local function clear_loading_page(keep)
+    local old = loading_page
+    if not old or old == keep then return end
+    loading_page = nil
+    for i = #open_widgets, 1, -1 do
+        if open_widgets[i] == old then
+            table.remove(open_widgets, i)
+            break
+        end
+    end
+    if not old._closing then
+        old._closing = true
+        pcall(function() UIManager:close(old) end)
+    end
+end
+
+-- 首页请求失败 / 空库时收起启动占位页：否则错误提示消失后会停留在「正在加载…」且无菜单可重试。
+local function dismiss_loading_page()
+    clear_loading_page(nil)
+end
+
 local function remember(widget)
+    clear_loading_page(widget)
     table.insert(open_widgets, widget)
     return widget
 end
 
+local function plugin_page_visible()
+    if type(UIManager._window_stack) == "table" then
+        for i = #UIManager._window_stack, 1, -1 do
+            local w = UIManager._window_stack[i] and UIManager._window_stack[i].widget
+            for j = #open_widgets, 1, -1 do
+                if w == open_widgets[j] then return true end
+            end
+        end
+        return false
+    end
+    return #open_widgets > 0
+end
+
 local function show_busy(text)
+    -- 启动占位页已自带「正在加载…」文案，不再额外弹浮层/toast。
+    if loading_page then return nil end
     local info = InfoMessage:new{ text = text, timeout = nil }
+    -- 只有墨栈自己的页面已在栈上时才立即重绘加载提示；
+    -- 启动首开时栈上还是 FileManager/SimpleUI 主页，提前 forceRePaint 会把它们画到首屏。
+    local repaint_now = plugin_page_visible()
     UIManager:show(info)
-    wait_epdc()
-    UIManager:forceRePaint()
+    if repaint_now then
+        wait_epdc()
+        UIManager:forceRePaint()
+    end
     return info
 end
 
@@ -204,6 +248,7 @@ local offline_probe_seq = 0
 function kbpages.closeAll()
     -- 离开书架页面：在途的后台联网探测回调立即失效，避免恢复在线时强行关掉当前页重开书架
     offline_probe_seq = offline_probe_seq + 1
+    loading_page = nil
     -- 后开的先关
     for i = #open_widgets, 1, -1 do
         local w = open_widgets[i]
@@ -284,6 +329,47 @@ local function forget(widget)
             table.remove(view_stack, i)
         end
     end
+end
+
+local function show_loading_page()
+    if loading_page or plugin_page_visible() then return loading_page end
+    local function build_loading_row(grid)
+        local text = TextWidget:new{
+            text = T(_("正在加载%1…"), kbsettings.getShelfName()),
+            face = Font:getFace("cfont", 16),
+            fgcolor = Blitbuffer.COLOR_DARK_GRAY,
+        }
+        return CenterContainer:new{
+            dimen = Geom:new{
+                x = 0, y = 0,
+                w = (grid and grid.layout_w) or Screen:getWidth(),
+                h = math.max(px(160), math.floor(Screen:getHeight() / 3)),
+            },
+            text,
+        }
+    end
+    local page = KbGrid:new{
+        title = kbsettings.getShelfName(),
+        subtitle = kbsettings.getBookSourceLabel(),
+        item_table = { { kind = "custom", build = build_loading_row } },
+        view_mode = "grid",
+        title_bar_left_icon = false,
+        left_button_cb = function() end,
+        leave_cb = function() return kbpages.showLeaveDialog() end,
+        close_cb = function(g)
+            if loading_page == g then loading_page = nil end
+            forget(g)
+        end,
+    }
+    if page.status_box then
+        page:_setStatus("")
+    end
+    loading_page = page
+    remember(page)
+    UIManager:show(page)
+    wait_epdc()
+    UIManager:forceRePaint()
+    return page
 end
 
 ------------------------------------------------------------------------
@@ -2394,6 +2480,12 @@ end
 ------------------------------------------------------------------------
 -- 首页：最近阅读 + 资料库
 ------------------------------------------------------------------------
+local function has_home_cache(book_type)
+    if book_type == "opds" then return kbpages._gopds_home_cache ~= nil end
+    if book_type == "webdav" then return kbpages._webdav_home_cache ~= nil end
+    return kbpages._home_cache ~= nil
+end
+
 function kbpages.openBookshelf(plugin)
     local book_type = kbsettings.getBookSourceType()
 
@@ -2444,6 +2536,9 @@ function kbpages.openBookshelf(plugin)
         return
     end
     kboffline.markOnline()
+    if not plugin_page_visible() and not has_home_cache(book_type) then
+        show_loading_page()
+    end
     openConfiguredHome()
 end
 
@@ -3953,6 +4048,7 @@ showGenericHome = function(plugin, opts)
     NetworkMgr:runWhenConnected(function()
         local root_url = kbgopds.getRootUrl()
         if not root_url or root_url == "" then
+            dismiss_loading_page()
             show_error(_("请先在设置中配置 OPDS 根 URL"))
             return
         end
@@ -3962,6 +4058,7 @@ showGenericHome = function(plugin, opts)
             local root_feed, err = kbgopds.fetchFeed(root_url)
             if not root_feed then
                 close_busy(busy)
+                dismiss_loading_page()
                 show_error(err, _("无法读取 OPDS 根目录"))
                 return
             end
@@ -4077,6 +4174,7 @@ showGenericHome = function(plugin, opts)
         local has_content = #local_recent > 0 or #recent_books > 0
             or #base.nav_entries > 0 or #base.root_books > 0
         if not has_content then
+            dismiss_loading_page()
             UIManager:show(InfoMessage:new{ text = _("OPDS 目录中没有可显示的内容"), timeout = 3 })
             return
         end
@@ -4643,6 +4741,7 @@ showWebdavHome = function(plugin, opts)
     NetworkMgr:runWhenConnected(function()
         local root_url = kbwebdav.getRootUrl()
         if not root_url or root_url == "" then
+            dismiss_loading_page()
             show_error(_("请先在设置中配置 WebDAV 根 URL"))
             return
         end
@@ -4653,6 +4752,7 @@ showWebdavHome = function(plugin, opts)
             local data, err = kbwebdav.list("")
             close_busy(busy)
             if not data then
+                dismiss_loading_page()
                 show_error(err, _("无法读取 WebDAV 根目录"))
                 return
             end
@@ -4671,6 +4771,7 @@ showWebdavHome = function(plugin, opts)
         end
         local local_recent = scan_local_reading_records(12)
         if #dirs_f == 0 and #files_f == 0 and #local_recent == 0 then
+            dismiss_loading_page()
             UIManager:show(InfoMessage:new{
                 text = filter ~= "" and _("没有匹配的文件") or _("WebDAV 目录为空"),
                 timeout = 3,
@@ -5015,6 +5116,7 @@ function kbpages.showHome(plugin, opts)
             local lib_feed, err = kbopds.fetchFeed(kbopds.libraries_url())
             if not lib_feed then
                 close_busy(busy)
+                dismiss_loading_page()
                 show_error(err, _("无法读取 Kavita 资料库"))
                 return
             end
@@ -5025,8 +5127,9 @@ function kbpages.showHome(plugin, opts)
             end
 
             -- 数据源：REST（可用时）/ OPDS 回退
-            local on_deck, _, source1 = fetch_on_deck(20)
-            local recent, _, source2 = fetch_recently_added(120)
+            -- 注意：这里不能用 `_` 作丢弃变量，否则会遮蔽翻译函数 `_()`（空库分支调用时抛错）。
+            local on_deck, _on_deck_total, source1 = fetch_on_deck(20)
+            local recent, _recent_total, source2 = fetch_recently_added(120)
             close_busy(busy)
 
             -- 去重：最近添加里排除已在最近阅读中的系列
@@ -5044,6 +5147,7 @@ function kbpages.showHome(plugin, opts)
                 end
             end
             if #on_deck == 0 and #dedup == 0 then
+                dismiss_loading_page()
                 UIManager:show(InfoMessage:new{ text = _("Kavita 中还没有可显示的系列"), timeout = 3 })
                 return
             end
