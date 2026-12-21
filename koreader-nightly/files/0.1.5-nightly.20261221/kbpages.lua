@@ -3697,7 +3697,7 @@ kbpages.showGenericFeed = showGenericFeed
 
 -- 书源功能菜单按钮：当前视图不支持本地过滤（如系列卷册列表）时隐藏「过滤当前列表…」，避免点击无响应
 local function source_menu_buttons(rows, grid)
-    if grid and grid.openLocalFilterDialog then return rows end
+    if grid and grid._local_filter_on then return rows end
     for i = #rows, 1, -1 do
         local row = rows[i]
         if row[1] and row[1].text == _("过滤当前列表…") then table.remove(rows, i) end
