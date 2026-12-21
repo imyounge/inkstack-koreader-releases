@@ -604,5 +604,12 @@ local M = {
     ["界面语言：%1"] = "Interface language: %1",
     ["跟随 KOReader"] = "Follow KOReader",
     ["重启 KOReader 后界面语言生效。"] = "Restart KOReader to apply the new interface language.",
+    ["省内存"] = "Save memory",
+    ["流畅"] = "Smooth",
+    ["阅读性能：%1"] = "Reading performance: %1",
+    ["阅读性能：%1（默认）"] = "Reading performance: %1 (default)",
+    ["设备内存：当前平台不可读取"] = "Device memory: unavailable on this platform",
+    ["设备内存：可用 %1 MB / 共 %2 MB"] = "Device memory: %1 MB available / %2 MB total",
+    ["设备内存：可用 %1 MB / 共 %2 MB · KOReader 进程 %3 MB"] = "Device memory: %1 MB available / %2 MB total · KOReader process %3 MB",
 }
 return M

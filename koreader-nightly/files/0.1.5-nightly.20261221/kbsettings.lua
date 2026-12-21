@@ -457,6 +457,127 @@ function kbsettings.setCoverSize(v)
     get():flush()
 end
 
+-- 阅读性能档位：saving（省内存，默认档位之一）/ smooth（流畅）；未手动选择过时返回 nil，表示按设备自动判定
+local PERF_MODE_SAVING = "saving"
+local PERF_MODE_SMOOTH = "smooth"
+
+-- 读取设备内存信息（Linux 系 /proc）：
+-- avail/total 为字节，avail 与 KOReader util.calcFreeMem 一致（MemAvailable 的 85% 保守值）；
+-- rss 为当前 KOReader 进程常驻内存字节；无 /proc 的平台（macOS/Windows）对应字段为 nil。
+function kbsettings.getMemoryInfo()
+    local info = { avail = nil, total = nil, rss = nil }
+    local ok, util = pcall(require, "util")
+    if ok and util and type(util.calcFreeMem) == "function" then
+        local ok2, avail, total = pcall(util.calcFreeMem)
+        if ok2 then
+            info.avail = avail
+            info.total = total
+        end
+    end
+    local status = io.open("/proc/self/status", "r")
+    if status then
+        for line in status:lines() do
+            local kb = line:match("^VmRSS:%s*(%d+)%s*kB")
+            if kb then
+                info.rss = tonumber(kb) * 1024
+                break
+            end
+        end
+        status:close()
+    end
+    if not info.rss then
+        local statm = io.open("/proc/self/statm", "r")
+        if statm then
+            local _, pages = statm:read("*number", "*number")
+            statm:close()
+            if pages then info.rss = pages * 4096 end
+        end
+    end
+    return info
+end
+
+-- 首次运行/未手动选择时的默认档位：
+-- 墨水屏真机（内存通常较小）默认省内存；桌面等非墨水屏设备默认流畅；
+-- 非墨水屏但总内存不足 700MB 的小内存设备也回退省内存。
+function kbsettings.autoPerfMode()
+    local dev
+    pcall(function() dev = require("device") end)
+    local eink = false
+    if dev then
+        local ok, v = pcall(function()
+            if type(dev.hasEinkScreen) == "function" then return dev:hasEinkScreen() end
+            return dev.hasEinkScreen
+        end)
+        eink = (ok and v) and true or false
+    end
+    if eink then return PERF_MODE_SAVING end
+    local info = kbsettings.getMemoryInfo()
+    if info.total and info.total > 0 and info.total < 700 * 1024 * 1024 then
+        return PERF_MODE_SAVING
+    end
+    return PERF_MODE_SMOOTH
+end
+
+-- 用户手动选择并持久化的档位；从未手动选过返回 nil（走自动默认）
+function kbsettings.getPerfModeSetting()
+    local v = get():readSetting("perf_mode")
+    if v == PERF_MODE_SAVING or v == PERF_MODE_SMOOTH then return v end
+    return nil
+end
+
+function kbsettings.getPerfMode()
+    return kbsettings.getPerfModeSetting() or kbsettings.autoPerfMode()
+end
+
+function kbsettings.setPerfMode(v)
+    if v ~= PERF_MODE_SAVING and v ~= PERF_MODE_SMOOTH then return end
+    get():saveSetting("perf_mode", v)
+    get():flush()
+end
+
+-- 当前生效的阅读性能参数表（KbScrollGrid 在初始化与 PerfModeChanged 时读取并缓存）：
+-- 两档都保留单元格虚拟化，只调整挂载/保留窗口、封面缓存预算、预取策略与停稳批量加载。
+function kbsettings.getPerfProfile()
+    if kbsettings.getPerfMode() == PERF_MODE_SMOOTH then
+        return {
+            mode = PERF_MODE_SMOOTH,
+            cell_mount_screens = 0.5,
+            cell_unmount_screens = 0.75,
+            cover_cache_budget_kb = 2400,
+            cover_row_min_visible_ratio = 0.10,
+            cover_preload_mode = "balanced",
+            scroll_quiet_delay = 0.12,
+            cover_tick_batch = 9,
+        }
+    end
+    return {
+        mode = PERF_MODE_SAVING,
+        cell_mount_screens = 0.2,
+        cell_unmount_screens = 0.3,
+        cover_cache_budget_kb = 1400,
+        cover_row_min_visible_ratio = 0.25,
+        cover_preload_mode = "directional",
+        scroll_quiet_delay = 0.2,
+        cover_tick_batch = 6,
+    }
+end
+
+-- 设置页只读信息行：设备可用/总内存 + KOReader 进程占用；无 /proc 的平台明确提示不可读
+function kbsettings.getMemoryInfoLabel()
+    local info = kbsettings.getMemoryInfo()
+    if not info.total or not info.avail then
+        return _("设备内存：当前平台不可读取")
+    end
+    local function mb(bytes)
+        return string.format("%.0f", bytes / (1024 * 1024))
+    end
+    if info.rss then
+        return T(_("设备内存：可用 %1 MB / 共 %2 MB · KOReader 进程 %3 MB"),
+            mb(info.avail), mb(info.total), mb(info.rss))
+    end
+    return T(_("设备内存：可用 %1 MB / 共 %2 MB"), mb(info.avail), mb(info.total))
+end
+
 -- 插件界面语言：auto（跟随 KOReader，默认）/ zh（简体中文）/ en（English）；其余值一律回退 auto
 -- 由 kbi18n.lua 在模块加载时读取（重启 KOReader 后生效）
 function kbsettings.getUILanguage()

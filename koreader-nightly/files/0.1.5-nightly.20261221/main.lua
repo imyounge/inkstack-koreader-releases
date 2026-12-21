@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261221"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 510039
+local PLUGIN_VERSION_CODE = 510070
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -1800,6 +1800,30 @@ function KavitaBooks:showSettingsDialog(on_saved, state)
                     UIManager:broadcastEvent(Event:new("CoverSizeChanged"))
                     reopen_hub()
                 end,
+            },
+        },
+        {
+            {
+                text = (function()
+                    local label = kbsettings.getPerfMode() == "smooth" and _("流畅") or _("省内存")
+                    if kbsettings.getPerfModeSetting() == nil then
+                        return T(_("阅读性能：%1（默认）"), label)
+                    end
+                    return T(_("阅读性能：%1"), label)
+                end)(),
+                callback = function()
+                    local next_mode = kbsettings.getPerfMode() == "saving" and "smooth" or "saving"
+                    kbsettings.setPerfMode(next_mode)
+                    UIManager:broadcastEvent(Event:new("PerfModeChanged"))
+                    reopen_hub()
+                end,
+            },
+        },
+        {
+            {
+                text = kbsettings.getMemoryInfoLabel(),
+                enabled = false,
+                callback = function() end,
             },
         },
         {

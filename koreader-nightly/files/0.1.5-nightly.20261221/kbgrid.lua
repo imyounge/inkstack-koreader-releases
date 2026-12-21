@@ -1086,14 +1086,30 @@ local KbScrollGrid = InputContainer:extend{
     nb_cols_landscape = 5,
 }
 
--- 单元格虚拟化窗口（单位：屏）：
--- 只给可见区上下各 CELL_MOUNT_SCREENS 屏内的行创建 KbCell 控件树，远离视口的行只保留等高占位符；
--- 离开可见区上下各 CELL_UNMOUNT_SCREENS 屏才卸载（滞回，避免来回滚动时反复重建）。
+-- 单元格虚拟化默认窗口（单位：屏；省内存档参数，实际值由 kbsettings.getPerfProfile() 按档位给出，
+-- 缓存在 self._perf，切档时由 PerfModeChanged 事件刷新）：
+-- 只给可见区上下各 cell_mount_screens 屏内的行创建 KbCell 控件树，远离视口的行只保留等高占位符；
+-- 离开可见区上下各 cell_unmount_screens 屏才卸载（滞回，避免来回滚动时反复重建）。
 -- 大库（数百系列）的单元格内存从 O(条目数) 降为 O(可见行数)，打开 / 重建也只需构造少量单元格。
-local CELL_MOUNT_SCREENS = 0.2
-local CELL_UNMOUNT_SCREENS = 0.3
--- 行在视口内露出的高度达到行高的 25% 才加载封面：只露一条窄边的行加载整排封面纯属浪费内存
-local COVER_ROW_MIN_VISIBLE_RATIO = 0.25
+-- 两档（省内存 / 流畅）都保留虚拟化，只调整窗口、封面预算、预取策略与停稳批量加载速度。
+local DEFAULT_PERF = {
+    mode = "saving",
+    cell_mount_screens = 0.2,
+    cell_unmount_screens = 0.3,
+    -- 行在视口内露出的高度达到行高的此比例才视为「可见行」，优先占用封面预算
+    cover_row_min_visible_ratio = 0.25,
+    -- 已解码封面位图预算（KB）：所有已挂载单元格的封面内存不超过此值。
+    -- 省内存档 1400KB：KPW4 网格封面每张约 150KB，约等于 3 行（9 张）；列表小封面（约 4KB）可覆盖全部挂载行。
+    -- 预算内优先保证可见行，剩余额度预取已挂载相邻行，既避免小幅来回滚动时反复释放/重载封面，
+    -- 又让封面内存有确定上界（不会随滚动距离累积）。
+    cover_cache_budget_kb = 1400,
+    -- directional（省内存：剩余预算优先滚动方向前方一行）/ balanced（流畅：上下对称由近及远预取）
+    cover_preload_mode = "directional",
+    -- 滚动停稳后延迟多久恢复封面补载（秒）
+    scroll_quiet_delay = 0.2,
+    -- 每个封面 tick 最多同步取多少张本地缓存命中的封面
+    cover_tick_batch = 6,
+}
 
 function KbScrollGrid:init()
     self.screen_w = Screen:getWidth()
@@ -1173,6 +1189,8 @@ function KbScrollGrid:init()
     self.row_bounds = {}
     self.row_slots = {}
     self._mounted_rows = {}
+    -- 当前阅读性能档位参数（省内存 / 流畅），由设置页 PerfModeChanged 事件刷新
+    self._perf = kbsettings.getPerfProfile()
     self.built_items = 0
     self.rows_height = 0
     self._open_row = nil
@@ -1792,6 +1810,8 @@ function KbScrollGrid:_rebuildView(no_repaint)
         self.scroll[1] = self.item_group
         self.scroll._scroll_offset_y = 0
     end
+    self._last_scroll_off = nil
+    self._scroll_dir = nil
     self:_appendItems(#self.items)
     self:_updateStatusLabel(false)
     self:_reflowScroll(false)
@@ -1815,6 +1835,17 @@ end
 
 function KbScrollGrid:onCoverSizeChanged()
     self:refreshCoverSize()
+end
+
+-- 阅读性能档位切换（设置页切换后由 PerfModeChanged 事件触发）：刷新窗口参数，重算挂载行并按新预算重排封面
+function KbScrollGrid:onPerfModeChanged()
+    self._perf = kbsettings.getPerfProfile()
+    if self._closing or not self._ready then return end
+    self:_updateCellWindow()
+    self:_refreshCoverQueue()
+    if not self._cover_paused then
+        set_dirty_safe(self, "ui")
+    end
 end
 
 -- 应用 / 清空本地过滤：按名称大小写不敏感子串匹配当前已加载条目（纯本地，不联网、不落盘）
@@ -2056,11 +2087,12 @@ function KbScrollGrid:_updateCellWindow()
     if not sc or not sc.dimen then return end
     local view_h = sc.dimen.h or self.body_h_full or 0
     if view_h <= 0 then return end
+    local prof = self._perf or DEFAULT_PERF
     local off = sc._scroll_offset_y or 0
-    local mount_top = off - view_h * CELL_MOUNT_SCREENS
-    local mount_bottom = off + view_h + view_h * CELL_MOUNT_SCREENS
-    local keep_top = off - view_h * CELL_UNMOUNT_SCREENS
-    local keep_bottom = off + view_h + view_h * CELL_UNMOUNT_SCREENS
+    local mount_top = off - view_h * prof.cell_mount_screens
+    local mount_bottom = off + view_h + view_h * prof.cell_mount_screens
+    local keep_top = off - view_h * prof.cell_unmount_screens
+    local keep_bottom = off + view_h + view_h * prof.cell_unmount_screens
     local changed = false
     for row_idx, slot in pairs(self._mounted_rows) do
         local rb = self.row_bounds[row_idx]
@@ -2281,11 +2313,18 @@ end
 
 function KbScrollGrid:onScrollChanged()
     if self._relayouting or self._closing or not self._ready then return end
+    -- 记录滚动方向（预取封面时优先滚动前方的一行）
+    local sc = self.scroll
+    local cur_off = sc and sc._scroll_offset_y or 0
+    if self._last_scroll_off and cur_off ~= self._last_scroll_off then
+        self._scroll_dir = cur_off > self._last_scroll_off and "down" or "up"
+    end
+    self._last_scroll_off = cur_off
     -- 同步更新虚拟化窗口：新滚入视口的行立即挂载单元格，避免滚动时露出空白；远行卸载释放内存
     self:_updateCellWindow()
     -- 滚动过程中暂停异步封面局部刷新：滚动时单元格坐标持续变化，
     -- 若封面加载回调在 EPD 刷新队列中按旧坐标局部刷新，Kindle 上会出现错位/残影。
-    -- 停稳 0.2s 后再补载封面，并整屏重绘一次收尾。
+    -- 停稳片刻（档位参数 scroll_quiet_delay）后再补载封面，并整屏重绘一次收尾。
     self._cover_paused = true
     self._cover_dirty = false
     if self.cover_timer then
@@ -2305,7 +2344,8 @@ function KbScrollGrid:onScrollChanged()
         self:_refreshCoverQueue()
         set_dirty_safe(self, "ui")
     end
-    UIManager:scheduleIn(0.2, self._scroll_quiet_timer)
+    local quiet_delay = (self._perf or DEFAULT_PERF).scroll_quiet_delay or 0.2
+    UIManager:scheduleIn(quiet_delay, self._scroll_quiet_timer)
     self:_maybeLoadMore()
 end
 
@@ -2393,44 +2433,127 @@ function KbScrollGrid:_maybeLoadMore()
     end)
 end
 
--- 仅对当前可见视口内的单元格排队下载封面；视口外的已解码封面立即释放
--- （每张解码后的网格封面在 KPW4 级设备上约 150KB，只保留屏幕内可见的几张，内存才可控）
+-- 按预算保留 / 排队已解码封面（预算、可见阈值与预取策略来自当前性能档位 self._perf）：
+-- 1) 视口内露出比例达到 cover_row_min_visible_ratio 的行是可见行，按露出高度从大到小优先占用封面预算；
+-- 2) 剩余预算用于预取已挂载的相邻行：省内存档优先滚动方向前方、由近及远的一行；
+--    流畅档上下对称、由近及远预取（回翻也能直接复用已解码封面）；
+-- 3) 未入选的已挂载单元格立即释放已解码位图，保证已解码封面总量不超过 cover_cache_budget_kb。
+-- 相比「只保留视口内、离开视口立刻释放」，小幅来回滚动不会触发释放再重载，翻页也有提前量。
 function KbScrollGrid:_refreshCoverQueue()
     if self._closing then return end
+    local prof = self._perf or DEFAULT_PERF
     local sc = self.scroll
     local off = sc._scroll_offset_y or 0
     local view_h = sc.dimen.h or self.body_h_full
     local view_top = off
     local view_bottom = off + view_h
-    -- 释放滚出视口的已解码封面；保留范围与可见视口一致，避免 8bpp 位图在后台成片堆积
-    local keep_top = view_top
-    local keep_bottom = view_bottom
+
+    -- 收集所有已挂载的单元格行：与视口重叠量、封面预算成本、位于视口上方还是下方
+    local rows = {}
+    for row_idx, slot in pairs(self._mounted_rows) do
+        if slot and slot.kind == "cells" and slot.mounted then
+            local rb = self.row_bounds[row_idx]
+            if rb then
+                local row_h = rb.content_bottom - rb.content_top
+                local overlap = math.min(rb.content_bottom, view_bottom) - math.max(rb.content_top, view_top)
+                if overlap < 0 then overlap = 0 end
+                local cost_kb = 0
+                for idx = slot.first, slot.last do
+                    local cell = self.cells[idx]
+                    if cell and not cell.is_header and not cell.cover_failed
+                        and cell.cover_url and cell.cover_url ~= "" then
+                        cost_kb = cost_kb + ((cell.inner_cover_w or 0) * (cell.inner_cover_h or 0)) / 1024
+                    end
+                end
+                local side = "below"
+                if rb.content_bottom <= view_top
+                    or (rb.content_top < view_top and rb.content_bottom <= view_bottom) then
+                    side = "above"
+                elseif overlap == 0 and ((rb.content_top + rb.content_bottom) / 2) < view_top then
+                    side = "above"
+                end
+                local dist = 0
+                if rb.content_top >= view_bottom then
+                    dist = rb.content_top - view_bottom
+                elseif rb.content_bottom <= view_top then
+                    dist = view_top - rb.content_bottom
+                end
+                rows[#rows + 1] = {
+                    row_idx = row_idx, slot = slot, overlap = overlap,
+                    visible = row_h > 0 and overlap >= row_h * prof.cover_row_min_visible_ratio,
+                    cost_kb = cost_kb, side = side, dist = dist,
+                }
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.overlap ~= b.overlap then return a.overlap > b.overlap end
+        return a.row_idx < b.row_idx
+    end)
+
+    local selected = {}
+    local used_kb = 0
+    local function try_select(r)
+        if used_kb + r.cost_kb <= prof.cover_cache_budget_kb then
+            selected[r.row_idx] = true
+            used_kb = used_kb + r.cost_kb
+            return true
+        end
+        return false
+    end
+    local ordered = {}
+    local rest = {}
+    for _, r in ipairs(rows) do
+        if r.visible then
+            if try_select(r) then ordered[#ordered + 1] = r end
+        else
+            rest[#rest + 1] = r
+        end
+    end
+    local first_side = (self._scroll_dir == "up") and "above" or "below"
+    local balanced = prof.cover_preload_mode == "balanced"
+    table.sort(rest, function(a, b)
+        if balanced then
+            if a.dist ~= b.dist then return a.dist < b.dist end
+            local sa = (a.side == first_side) and 0 or 1
+            local sb = (b.side == first_side) and 0 or 1
+            if sa ~= sb then return sa < sb end
+        else
+            local sa = (a.side == first_side) and 0 or 1
+            local sb = (b.side == first_side) and 0 or 1
+            if sa ~= sb then return sa < sb end
+            if a.dist ~= b.dist then return a.dist < b.dist end
+        end
+        return a.row_idx < b.row_idx
+    end)
+    for _, r in ipairs(rest) do
+        if try_select(r) then ordered[#ordered + 1] = r end
+    end
+
+    -- 标记每个已挂载单元格是否在保留集合内；未入选的立即释放已解码位图
     for _, cell in pairs(self.cell_by_entry) do
-        if cell and not cell.is_header and cell.cover_image then
-            local rb = cell.row_idx and self.row_bounds[cell.row_idx]
-            if rb and (rb.content_bottom < keep_top or rb.content_top > keep_bottom) then
+        if cell and not cell.is_header then
+            local keep = cell.row_idx and selected[cell.row_idx] and true or false
+            cell._cover_wanted = keep
+            if not keep and cell.cover_image then
                 cell:unloadCover()
             end
         end
     end
+
     local pending = {}
-    local first = self:_firstRowAtOrAfter(view_top)
-    local last = self:_lastRowAtOrBefore(view_bottom)
-    for row_idx = first, last do
-        local slot = self.row_slots[row_idx]
-        local rb = self.row_bounds[row_idx]
-        local row_h = rb and (rb.content_bottom - rb.content_top) or 0
-        local overlap = rb and (math.min(rb.content_bottom, view_bottom) - math.max(rb.content_top, view_top)) or 0
-        if slot and slot.kind == "cells" and slot.mounted and row_h > 0
-            and overlap >= row_h * COVER_ROW_MIN_VISIBLE_RATIO then
-            for idx = slot.first, slot.last do
-                local cell = self.cells[idx]
-                if cell then
-                    -- 刚滚进视口的单元格：本地状态此前只标记为陈旧，这里补刷一次
-                    if cell._local_stale then self:_refreshCellLocalStatus(cell) end
-                    if not cell.cover_loaded and cell.cover_url and cell.cover_url ~= "" then
-                        pending[#pending + 1] = cell
-                    end
+    for _, r in ipairs(ordered) do
+        local slot = r.slot
+        for idx = slot.first, slot.last do
+            local cell = self.cells[idx]
+            if cell then
+                -- 进入视口的行：本地状态此前只标记为陈旧，这里补刷一次
+                if r.overlap > 0 and cell._local_stale then
+                    self:_refreshCellLocalStatus(cell)
+                end
+                if cell._cover_wanted and not cell.cover_loaded
+                    and cell.cover_url and cell.cover_url ~= "" then
+                    pending[#pending + 1] = cell
                 end
             end
         end
@@ -2459,6 +2582,8 @@ function KbScrollGrid:_startCoverLoad(cell)
         -- 虚拟化卸载后单元格已不在网格里：丢弃这次回调（文件已在磁盘缓存，重挂时会重新命中）
         local idx = cell.entry and cell.entry.idx
         if not idx or self.cells[idx] ~= cell then return end
+        -- 预算调整后该单元格已不再保留封面（仍在网格上但被移出保留集合）：丢弃这次结果，文件已在磁盘缓存
+        if cell._cover_wanted == false then return end
         if not path or not cell:setCoverFile(path) then cell:setCoverFailed() end
         -- 只更新内存中的单元格模型，不逐张触发 EPD 刷新：等这一批可见封面全部就绪后只刷新一次，
         -- 避免 50ms 一次的整屏重绘与 Kindle EPDC 异步扫描互相覆盖造成空白/错位。
@@ -2481,12 +2606,14 @@ end
 function KbScrollGrid:_coverTick()
     self.cover_timer = nil
     if self._closing or self._cover_paused then return end
+    local prof = self._perf or DEFAULT_PERF
     self._cover_tick_n = (self._cover_tick_n or 0) + 1
     local pending = self.pending_covers
     if pending and #pending > 0 then
-        -- 本地缓存命中时每 tick 最多取 6 张加快首屏呈现；未命中网络最多启动 1 张，避免并发冲击
+        -- 本地缓存命中时每 tick 最多取 cover_tick_batch 张加快首屏呈现；未命中网络最多启动 1 张，避免并发冲击
+        local batch = prof.cover_tick_batch or 6
         local cached_taken, net_taken = 0, 0
-        while #pending > 0 and cached_taken < 6 and net_taken < 1 do
+        while #pending > 0 and cached_taken < batch and net_taken < 1 do
             local cell = table.remove(pending, 1)
             local still_mounted = cell and cell.entry and cell.entry.idx and self.cells[cell.entry.idx] == cell
             if still_mounted and cell.cover_url and not cell.cover_loaded and not cell._cover_pending then
