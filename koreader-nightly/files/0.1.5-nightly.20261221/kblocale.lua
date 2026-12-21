@@ -600,5 +600,9 @@ local M = {
     ["不限"] = "Unlimited",
     ["%1 MB"] = "%1 MB",
     ["清除封面缓存（%1 个文件 · %2）"] = "Clear cover cache (%1 files · %2)",
+    ["界面语言"] = "Interface language",
+    ["界面语言：%1"] = "Interface language: %1",
+    ["跟随 KOReader"] = "Follow KOReader",
+    ["重启 KOReader 后界面语言生效。"] = "Restart KOReader to apply the new interface language.",
 }
 return M

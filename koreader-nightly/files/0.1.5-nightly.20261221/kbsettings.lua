@@ -457,6 +457,19 @@ function kbsettings.setCoverSize(v)
     get():flush()
 end
 
+-- 插件界面语言：auto（跟随 KOReader，默认）/ zh（简体中文）/ en（English）；其余值一律回退 auto
+-- 由 kbi18n.lua 在模块加载时读取（重启 KOReader 后生效）
+function kbsettings.getUILanguage()
+    local v = get():readSetting("ui_language")
+    if v == "zh" or v == "en" then return v end
+    return "auto"
+end
+
+function kbsettings.setUILanguage(v)
+    get():saveSetting("ui_language", (v == "zh" or v == "en") and v or "auto")
+    get():flush()
+end
+
 -- 排序模式：按界面上下文分别保存（home / library / series），默认 "default"
 function kbsettings.getSortMode(context)
     local v = trim(get():readSetting("sort_" .. tostring(context or "home")))
