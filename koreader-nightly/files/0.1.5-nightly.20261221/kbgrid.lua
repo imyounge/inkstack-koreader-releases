@@ -121,7 +121,7 @@ local function make_line(w, color)
 end
 
 local function read_progress_label(ratio)
-    if not ratio or ratio <= 0.004 then return nil end
+    if not ratio or ratio < 0.005 then return nil end
     if ratio >= 0.995 then return _("已读完") end
     return string.format(_("已读 %d%%"), math.floor(ratio * 100 + 0.5))
 end
@@ -144,22 +144,22 @@ function Stack:paintTo(bb, x, y)
             local sz = w:getSize()
             local ax = item.ax or "center"
             local ay = item.ay or "center"
-            local px, py = x, y
+            local cx, cy = x, y
             if ax == "center" then
-                px = x + math.floor((self.dimen.w - sz.w) / 2)
+                cx = x + math.floor((self.dimen.w - sz.w) / 2)
             elseif ax == "right" then
-                px = x + self.dimen.w - sz.w - (item.dx or 0)
+                cx = x + self.dimen.w - sz.w - (item.dx or 0)
             else
-                px = x + (item.dx or 0)
+                cx = x + (item.dx or 0)
             end
             if ay == "center" then
-                py = y + math.floor((self.dimen.h - sz.h) / 2)
+                cy = y + math.floor((self.dimen.h - sz.h) / 2)
             elseif ay == "bottom" then
-                py = y + self.dimen.h - sz.h - (item.dy or 0)
+                cy = y + self.dimen.h - sz.h - (item.dy or 0)
             else
-                py = y + (item.dy or 0)
+                cy = y + (item.dy or 0)
             end
-            w:paintTo(bb, px, py)
+            w:paintTo(bb, cx, cy)
         end
     end
 end
@@ -168,28 +168,48 @@ end
 -- 圆形勾选框（网格封面 / 卷册列表共用）：选中 = 黑底白勾，未选 = 白底黑边
 ------------------------------------------------------------------------
 local function make_check_widget(selected, d)
-    local border = math.max(1, math.floor(d * 0.07))
-    local inner = d - border * 2
-    local content
     if selected then
+        -- 选中：黑底白勾 + 白色内圈 + 1px 黑色外描边（深色与纯白封面上都清晰可见）
+        local outer_b = 1
+        local inner_d = math.max(8, d - outer_b * 2)
+        local border = math.max(1, math.floor(inner_d * 0.07))
+        local inner = math.max(6, inner_d - border * 2)
         local icon_d = math.max(8, math.floor(inner * 0.68))
-        content = CenterContainer:new{
+        local content = CenterContainer:new{
             dimen = Geom:new{ x = 0, y = 0, w = inner, h = inner },
-            IconWidget:new{ icon = "check", width = icon_d, height = icon_d, invert = true },
+            IconWidget:new{ icon = "check", width = icon_d, height = icon_d, invert = true, alpha = true },
         }
-    else
-        content = VerticalGroup:new{}
+        local core = FrameContainer:new{
+            bordersize = border,
+            margin = 0, padding = 0,
+            background = Blitbuffer.COLOR_BLACK,
+            color = Blitbuffer.COLOR_WHITE,
+            radius = math.floor(inner_d / 2),
+            CenterContainer:new{
+                dimen = Geom:new{ x = 0, y = 0, w = inner, h = inner },
+                content,
+            },
+        }
+        return FrameContainer:new{
+            bordersize = outer_b,
+            margin = 0, padding = 0,
+            background = Blitbuffer.COLOR_WHITE,
+            color = Blitbuffer.COLOR_BLACK,
+            radius = math.floor(d / 2),
+            core,
+        }
     end
-    -- 选中：黑底白勾 + 白色外圈（深色封面上也能看清）；未选：白底黑边
+    local border = math.max(1, math.floor(d * 0.07))
+    local inner = math.max(6, d - border * 2)
     return FrameContainer:new{
         bordersize = border,
         margin = 0, padding = 0,
-        background = selected and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_WHITE,
-        color = selected and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK,
+        background = Blitbuffer.COLOR_WHITE,
+        color = Blitbuffer.COLOR_BLACK,
         radius = math.floor(d / 2),
         CenterContainer:new{
             dimen = Geom:new{ x = 0, y = 0, w = inner, h = inner },
-            content,
+            VerticalGroup:new{},
         },
     }
 end
@@ -341,8 +361,8 @@ function KbCell:setCoverFailed()
     self.placeholder[1] = TextBoxWidget:new{
         text = self.entry.text or "",
         face = Font:getFace("cfont", fs),
-        width = self.inner_cover_w - 12,
-        height = self.inner_cover_h - 12,
+        width = math.max(8, self.inner_cover_w - px(12)),
+        height = math.max(8, self.inner_cover_h - px(12)),
         alignment = "center",
         fgcolor = Blitbuffer.COLOR_GRAY,
     }
@@ -520,7 +540,7 @@ function KbCell:updateReadRow()
     if not self.read_row then return end
     local ratio = self.entry and self.entry._read_ratio
     if self.entry and (self.entry.webdav or self.entry.hide_read_progress) then ratio = nil end
-    if ratio and ratio <= 0.004 then ratio = nil end
+    if ratio and ratio < 0.005 then ratio = nil end
     if ratio == self._read_row_ratio then return end
     self._read_row_ratio = ratio
     if ratio then
@@ -539,7 +559,7 @@ end
 function KbCell:updateReadInfo()
     local ratio = self.entry and self.entry._read_ratio
     if self.entry and (self.entry.webdav or self.entry.hide_read_progress) then ratio = nil end
-    if ratio and ratio > 0.004 then
+    if ratio and ratio >= 0.005 then
         if not self.read_info or self.read_info.ratio ~= ratio then
             self.read_info = { ratio = ratio, text = read_progress_label(ratio) or "" }
         end
@@ -577,9 +597,9 @@ function KbCell:refreshOverlays()
     -- 下载进度优先显示；空闲时仅网格模式在封面底部展示阅读进度（列表模式用文字区的进度条）
     -- 白底黑字，墨水屏安全，不用渐变蒙层
     if self.progress_info then
-        items[#items + 1] = { widget = self:buildProgressWidget(self.progress_info), ax = "center", ay = "bottom", dy = 3 }
+        items[#items + 1] = { widget = self:buildProgressWidget(self.progress_info), ax = "center", ay = "bottom", dy = px(3) }
     elseif self.read_info and self.menu.view_mode ~= "list" then
-        items[#items + 1] = { widget = self:buildProgressWidget(self.read_info), ax = "center", ay = "bottom", dy = 3 }
+        items[#items + 1] = { widget = self:buildProgressWidget(self.read_info), ax = "center", ay = "bottom", dy = px(3) }
     end
     local count = self.entry.local_count or 0
     if (self.entry.kind == "series" or self.entry.kind == "book")
@@ -709,9 +729,11 @@ function KbFilterChip:init()
     end
     local pad_v = self.pad_v or px(5)
     local pad_h = self.pad_h or px(10)
+    local bordersize = self.bordersize or 0
     local content_h = math.max(row:getSize().h, px(24))
     local chip = FrameContainer:new{
-        bordersize = 0,
+        bordersize = bordersize,
+        color = self.border_color or Blitbuffer.COLOR_BLACK,
         margin = 0,
         padding_top = pad_v,
         padding_bottom = pad_v,
@@ -726,13 +748,15 @@ function KbFilterChip:init()
     }
     local sz = chip:getSize()
     local min_h = self.min_height or 0
+    local min_w = self.min_width or 0
     local h = math.max(sz.h, min_h)
-    if h > sz.h then
+    local w = math.max(sz.w, min_w)
+    if h > sz.h or w > sz.w then
         local wrap = CenterContainer:new{
-            dimen = Geom:new{ x = 0, y = 0, w = sz.w, h = h },
+            dimen = Geom:new{ x = 0, y = 0, w = w, h = h },
             chip,
         }
-        self.dimen = Geom:new{ x = 0, y = 0, w = sz.w, h = h }
+        self.dimen = Geom:new{ x = 0, y = 0, w = w, h = h }
         self[1] = wrap
     else
         self.dimen = Geom:new{ x = 0, y = 0, w = sz.w, h = sz.h }
@@ -781,12 +805,13 @@ local function build_kavita_toolbar(width, opts)
     local fs = opts.fs or 15
     local pad_l = px(10)
     local pad_r = px(10)
-    local pad_v = px(4)
+    local pad_v = px(2)
     local gap = px(7)
-    local min_h = px(32)
+    -- 透明外扩热区至 40dp（视觉胶囊高度保持紧凑，不挤爆 6" 屏高度）
+    local min_h = px(40)
     local line_h = 1
-    local function make_chip(text, arrow, cb, icon)
-        return KbFilterChip:new{
+    local function make_chip(text, arrow, cb, icon, extra)
+        local cfg = {
             text = text,
             font_size = fs,
             arrow = arrow,
@@ -794,6 +819,10 @@ local function build_kavita_toolbar(width, opts)
             callback = cb,
             min_height = min_h,
         }
+        if extra then
+            for k, v in pairs(extra) do cfg[k] = v end
+        end
+        return KbFilterChip:new(cfg)
     end
     if opts.selection_mode then
         local row_h = (opts.row_h or (min_h + pad_v * 2))
@@ -812,7 +841,7 @@ local function build_kavita_toolbar(width, opts)
     local function build_row(compact, filter_text, sort_text)
         local left, right = {}, {}
         if filter_text and filter_text ~= "" and opts.filter_cb then
-            left[#left + 1] = make_chip(filter_text, true, opts.filter_cb, "appbar.filebrowser")
+            left[#left + 1] = make_chip(filter_text, true, opts.filter_cb, opts.filter_icon or "appbar.filebrowser")
         end
         if sort_text and sort_text ~= "" and opts.sort_cb then
             left[#left + 1] = make_chip(sort_text, true, opts.sort_cb, "align.left")
@@ -822,10 +851,20 @@ local function build_kavita_toolbar(width, opts)
             left[#left + 1] = make_chip(compact and "" or (opts.search_text or _("搜索")), false, opts.search_cb, "appbar.search")
         end
         if opts.local_filter_cb then
-            left[#left + 1] = make_chip(compact and "" or (opts.local_filter_text or _("本地过滤")), false, opts.local_filter_cb, "edit")
+            local filter_extra
+            if opts.local_filter_active then
+                filter_extra = {
+                    bordersize = math.max(1, px(1.5)),
+                    border_color = Blitbuffer.COLOR_BLACK,
+                    background = Blitbuffer.COLOR_WHITE,
+                    bold = true,
+                }
+            end
+            left[#left + 1] = make_chip(compact and "" or (opts.local_filter_text or _("本地过滤")), false, opts.local_filter_cb, "edit", filter_extra)
         end
         if opts.view_cb then
-            local view_icon = (opts.view_mode == "list") and "column.one" or "column.three"
+            -- 图标显示「目标视图」：当前列表时提示切到网格（column.three），当前网格时提示切到列表（column.one）
+            local view_icon = (opts.view_mode == "list") and "column.three" or "column.one"
             right[#right + 1] = make_chip(compact and "" or (opts.view_text or ""), false, opts.view_cb, view_icon)
         end
         if opts.select_cb then
@@ -911,7 +950,7 @@ local function build_selection_bar(width, fs, count, selectable_total, handlers,
             bordersize = bordersize or 1,
             radius = px(16),
             padding_h = px(10),
-            padding_v = px(5),
+            padding_v = px(8),
             margin = 0,
         }
     end
@@ -1047,6 +1086,15 @@ local KbScrollGrid = InputContainer:extend{
     nb_cols_landscape = 5,
 }
 
+-- 单元格虚拟化窗口（单位：屏）：
+-- 只给可见区上下各 CELL_MOUNT_SCREENS 屏内的行创建 KbCell 控件树，远离视口的行只保留等高占位符；
+-- 离开可见区上下各 CELL_UNMOUNT_SCREENS 屏才卸载（滞回，避免来回滚动时反复重建）。
+-- 大库（数百系列）的单元格内存从 O(条目数) 降为 O(可见行数)，打开 / 重建也只需构造少量单元格。
+local CELL_MOUNT_SCREENS = 0.2
+local CELL_UNMOUNT_SCREENS = 0.3
+-- 行在视口内露出的高度达到行高的 25% 才加载封面：只露一条窄边的行加载整排封面纯属浪费内存
+local COVER_ROW_MIN_VISIBLE_RATIO = 0.25
+
 function KbScrollGrid:init()
     self.screen_w = Screen:getWidth()
     self.screen_h = Screen:getHeight()
@@ -1123,6 +1171,8 @@ function KbScrollGrid:init()
     self.cells = {}
     self.cell_by_entry = {}
     self.row_bounds = {}
+    self.row_slots = {}
+    self._mounted_rows = {}
     self.built_items = 0
     self.rows_height = 0
     self._open_row = nil
@@ -1190,10 +1240,15 @@ function KbScrollGrid:init()
     }
     self.scroll[1] = self.item_group
     -- 选择模式下点滚动区空白处（子控件都没消费）退出选择模式；工具栏 / 底栏不在范围内
+    -- 硬件翻页键（LPgFwd / RPgFwd / LPgBack / RPgBack）与物理返回键（优先退出多选）
     self.ges_events = self.ges_events or {}
     self.ges_events.TapBlank = {
         GestureRange:new{ ges = "tap", range = function() return self.scroll and self.scroll.dimen end },
     }
+    self.key_events = self.key_events or {}
+    self.key_events.PageForward = { { "LPgFwd" }, { "RPgFwd" } }
+    self.key_events.PageBack = { { "LPgBack" }, { "RPgBack" } }
+    self.key_events.Back = { { "Back" } }
     self.sel_empty = VerticalGroup:new{}
 
     -- 底部选择操作条（预构建以取得高度）
@@ -1282,6 +1337,7 @@ function KbScrollGrid:_buildToolbar()
     local tb, row_h = build_kavita_toolbar(self.inner_w, {
         fs = self.fs_toolbar or 15,
         filter_text = self.filter_text,
+        filter_icon = self.filter_icon,
         filter_cb = self.filter_cb and function() self.filter_cb(self) end or nil,
         sort_text = self.sort_text,
         sort_cb = self.sort_cb and function() self.sort_cb(self) end or nil,
@@ -1289,6 +1345,7 @@ function KbScrollGrid:_buildToolbar()
         search_cb = (self._toolbar_search_on and self.search_cb) and function() self.search_cb(self) end or nil,
         local_filter_text = self._local_filter_on
             and (self.local_filter and T(_("过滤：%1"), self.local_filter) or _("本地过滤")) or nil,
+        local_filter_active = (self.local_filter ~= nil and self.local_filter ~= ""),
         local_filter_cb = (self._toolbar_filter_on and self._local_filter_on) and function() self:openLocalFilterDialog() end or nil,
         view_text = self.view_text,
         view_cb = self.view_cb and function() self.view_cb(self) end or nil,
@@ -1303,14 +1360,34 @@ end
 -- 兼容旧名
 KbScrollGrid._buildFilterRow = KbScrollGrid._buildToolbar
 
-function KbScrollGrid:refreshToolbar()
+function KbScrollGrid:_syncScrollHeight()
+    if not self.scroll then return false end
+    self.body_h_full = (self.inner_h or self.dimen.h) - (self.tb_h or 0) - (self.toolbar_h or 0)
+    local target_h = math.max(0, self.body_h_full - (self.selection_mode and (self.sel_bar_h or 0) or 0))
+    if self.scroll.dimen and self.scroll.dimen.h ~= target_h then
+        self.scroll.dimen = Geom:new{ x = 0, y = 0, w = self.inner_w, h = target_h }
+        return true
+    end
+    return false
+end
+
+function KbScrollGrid:refreshToolbar(no_repaint)
     if not self.has_toolbar then return end
     local tb, row_h = self:_buildToolbar()
     self.toolbar_row_h = row_h or self.toolbar_row_h
     self.toolbar_widget = tb
-    self.content_group[2] = tb
-    self.content_group:resetLayout()
-    set_dirty_safe(self, "ui")
+    self.toolbar_h = (tb.getSize and tb:getSize().h) or 0
+    if self.content_group then
+        self.content_group[2] = tb
+    end
+    local h_changed = self:_syncScrollHeight()
+    if self.content_group then
+        self.content_group:resetLayout()
+    end
+    if h_changed and self._ready then
+        self:_reflowScroll(true)
+    end
+    if not no_repaint then set_dirty_safe(self, "ui") end
 end
 
 -- 设置页「工具栏显示搜索与过滤」开关变更后，即时刷新已打开页面的工具栏（不重建单元格）
@@ -1324,7 +1401,13 @@ function KbScrollGrid:onToolbarSearchChanged()
         self.toolbar_h = 0
         if self.content_group then
             self.content_group[2] = self.toolbar_widget
+        end
+        local h_changed = self:_syncScrollHeight()
+        if self.content_group then
             self.content_group:resetLayout()
+        end
+        if h_changed and self._ready then
+            self:_reflowScroll(true)
         end
         set_dirty_safe(self, "ui")
         return
@@ -1336,25 +1419,29 @@ function KbScrollGrid:_buildSelBar()
     local loaded_selectable = 0
     local local_selected = 0
     local download_candidates = 0
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
-        -- 已选项先补刷陈旧的本地状态，保证「下载本地 (N)」「删除本地 (N)」计数准确
-        if cell and self.selected[cell.entry] and cell._local_stale then
-            self:_refreshCellLocalStatus(cell)
-        end
-        if self:isSelectable(cell.entry) then
-            loaded_selectable = loaded_selectable + 1
-            if self.selected[cell.entry] then
-                if (cell.entry.local_count or 0) > 0 then
-                    local_selected = local_selected + 1
-                end
-                local candidate = (cell.entry.local_count or 0) <= 0
-                if self.download_candidate_cb then
-                    local okc, res = pcall(self.download_candidate_cb, cell.entry)
-                    candidate = okc and res ~= false
-                end
-                if candidate then
-                    download_candidates = download_candidates + 1
+    -- 遍历全部条目（而不是仅已挂载的单元格）：虚拟化后窗口外的条目没有 KbCell，但计数必须覆盖全量
+    for i = 1, #self.items do
+        local entry = self.items[i]
+        if entry then
+            local cell = self.cell_by_entry[entry]
+            -- 已选项先补刷陈旧的本地状态，保证「下载本地 (N)」「删除本地 (N)」计数准确
+            if cell and self.selected[entry] and cell._local_stale then
+                self:_refreshCellLocalStatus(cell)
+            end
+            if self:isSelectable(entry) then
+                loaded_selectable = loaded_selectable + 1
+                if self.selected[entry] then
+                    if (entry.local_count or 0) > 0 then
+                        local_selected = local_selected + 1
+                    end
+                    local candidate = (entry.local_count or 0) <= 0
+                    if self.download_candidate_cb then
+                        local okc, res = pcall(self.download_candidate_cb, entry)
+                        candidate = okc and res ~= false
+                    end
+                    if candidate then
+                        download_candidates = download_candidates + 1
+                    end
                 end
             end
         end
@@ -1386,7 +1473,7 @@ function KbScrollGrid:_updateTitleSubtitle()
     end
 end
 
-function KbScrollGrid:_updateSelBar()
+function KbScrollGrid:_updateSelBar(no_repaint)
     if not self.selection_mode then return end
     local bar, bar_h = self:_buildSelBar()
     self.sel_bar = bar
@@ -1399,14 +1486,13 @@ function KbScrollGrid:_updateSelBar()
     else
         self.content_group:resetLayout()
     end
-    set_dirty_safe(self, "ui")
+    if not no_repaint then set_dirty_safe(self, "ui") end
 end
 
 function KbScrollGrid:toggleSelectAll(unselect)
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
-        local e = cell.entry
-        if self:isSelectable(e) then
+    for i = 1, #self.items do
+        local e = self.items[i]
+        if e and self:isSelectable(e) then
             if unselect then
                 if self.selected[e] then
                     self.selected[e] = nil
@@ -1418,38 +1504,40 @@ function KbScrollGrid:toggleSelectAll(unselect)
                     self.selected_count = self.selected_count + 1
                 end
             end
-            cell:refreshOverlays()
+            local cell = self.cell_by_entry[e]
+            if cell then cell:refreshOverlays() end
         end
     end
-    self:_updateSelBar()
+    self:_updateSelBar(true)
     self:_updateTitleSubtitle()
     set_dirty_safe(self, "ui")
 end
 
 function KbScrollGrid:selectFirstN(n)
     local count = 0
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
-        if self:isSelectable(cell.entry) then
+    for i = 1, #self.items do
+        local e = self.items[i]
+        if e and self:isSelectable(e) then
             if count >= n then break end
-            if not self.selected[cell.entry] then
-                self.selected[cell.entry] = true
+            if not self.selected[e] then
+                self.selected[e] = true
                 self.selected_count = self.selected_count + 1
                 count = count + 1
             end
-            cell:refreshOverlays()
+            local cell = self.cell_by_entry[e]
+            if cell then cell:refreshOverlays() end
         end
     end
-    self:_updateSelBar()
+    self:_updateSelBar(true)
     self:_updateTitleSubtitle()
     set_dirty_safe(self, "ui")
 end
 
--- 长按简介弹窗里的「多选」入口：进入选择模式并选中该条目
+-- 长按简介弹窗里的「多选」入口：进入选择模式并选中该条目（合并刷屏为一次）
 function KbScrollGrid:selectEntry(entry)
     if not entry or not self:isSelectable(entry) then return end
     if not self.selection_mode then
-        self:setSelectionMode(true)
+        self:setSelectionMode(true, true)
     end
     if not self.selected[entry] then
         self.selected[entry] = true
@@ -1458,18 +1546,17 @@ function KbScrollGrid:selectEntry(entry)
     local cell = self.cell_by_entry[entry]
     if cell then
         cell:refreshOverlays()
-        cell:requestRepaint()
     end
-    self:_updateSelBar()
+    self:_updateSelBar(true)
     self:_updateTitleSubtitle()
     set_dirty_safe(self, "ui")
 end
 
 function KbScrollGrid:deleteSelected()
     local entries = {}
-    for i = 1, #self.cells do
-        local e = self.cells[i].entry
-        if self.selected[e] then
+    for i = 1, #self.items do
+        local e = self.items[i]
+        if e and self.selected[e] then
             entries[#entries + 1] = e
         end
     end
@@ -1481,9 +1568,9 @@ end
 
 function KbScrollGrid:downloadSelected()
     local entries = {}
-    for i = 1, #self.cells do
-        local e = self.cells[i].entry
-        if self.selected[e] then
+    for i = 1, #self.items do
+        local e = self.items[i]
+        if e and self.selected[e] then
             entries[#entries + 1] = e
         end
     end
@@ -1494,13 +1581,57 @@ function KbScrollGrid:downloadSelected()
 end
 
 -- 选择模式下点滚动区空白处退出选择模式（单元格 / 工具栏胶囊 / 底栏按钮会先消费点击）
-function KbScrollGrid:onTapBlank()
+-- 已选中条目时收紧误触：仅点在末行下方大空白区才退出选择模式，避免 7dp 缝隙误点清空全部已选。
+function KbScrollGrid:onTapBlank(arg, ges)
     if not self.selection_mode then return false end
+    if (self.selected_count or 0) > 0 then
+        local pos = ges and ges.pos
+        local sc = self.scroll
+        if not (pos and pos.y and sc and sc.dimen) then
+            return true
+        end
+        local tap_y = pos.y - (sc.dimen.y or 0) + (sc._scroll_offset_y or 0)
+        local content_bottom = self.rows_height or 0
+        local last_rb = self.row_bounds and self.row_bounds[#self.row_bounds]
+        if last_rb and last_rb.content_bottom then
+            content_bottom = last_rb.content_bottom
+        end
+        if tap_y <= content_bottom + (self.item_margin or px(7)) then
+            return true
+        end
+    end
     self:setSelectionMode(false)
     return true
 end
 
-function KbScrollGrid:setSelectionMode(on)
+function KbScrollGrid:_scrollByPage(dir)
+    local sc = self.scroll
+    if not sc or not sc._scrollBy then return false end
+    local view_h = (sc.dimen and sc.dimen.h) or self.body_h_full or 0
+    if view_h <= 0 then return false end
+    local step = math.max(px(40), math.floor(view_h * 0.85))
+    sc:_scrollBy(0, dir * step)
+    return true
+end
+
+function KbScrollGrid:onPageForward()
+    return self:_scrollByPage(1)
+end
+
+function KbScrollGrid:onPageBack()
+    return self:_scrollByPage(-1)
+end
+
+function KbScrollGrid:onBack()
+    if self.selection_mode then
+        self:setSelectionMode(false)
+        return true
+    end
+    self:onClose()
+    return true
+end
+
+function KbScrollGrid:setSelectionMode(on, no_repaint)
     on = on and true or false
     if self.selection_mode == on then return end
     self.selection_mode = on
@@ -1509,6 +1640,7 @@ function KbScrollGrid:setSelectionMode(on)
     local tb, row_h = self:_buildToolbar()
     self.toolbar_row_h = row_h or self.toolbar_row_h
     self.toolbar_widget = tb
+    self.toolbar_h = (tb.getSize and tb:getSize().h) or 0
     self.content_group[2] = tb
     if on then
         local bar, bar_h = self:_buildSelBar()
@@ -1518,23 +1650,22 @@ function KbScrollGrid:setSelectionMode(on)
     else
         self.content_group[4] = self.sel_empty
     end
-    local body_h = self.body_h_full - (on and self.sel_bar_h or 0)
-    self.scroll.dimen = Geom:new{ x = 0, y = 0, w = self.inner_w, h = body_h }
+    self:_syncScrollHeight()
     self.content_group:resetLayout()
     -- 列表模式：进入选择模式时行首多一列勾选框，文字区收窄避免行溢出；退出时恢复全宽
     if self.view_mode == "list" and self.list_text_w_full then
         self.list_text_w = on and math.max(px(40), self.list_text_w_full - self.check_d - self.check_gap)
             or self.list_text_w_full
     end
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
+    -- 只刷新已挂载单元格；窗口外条目挂载时 KbCell:init 会按当前选择状态重建覆盖层
+    for _, cell in pairs(self.cell_by_entry) do
         if cell and cell.refreshOverlays then
             cell:refreshOverlays()
         end
     end
     self:_updateTitleSubtitle()
     self:_reflowScroll(true)
-    set_dirty_safe(self, "ui")
+    if not no_repaint then set_dirty_safe(self, "ui") end
 end
 
 -- 刷新单个单元格的本地状态（本地数量 / 阅读进度 / 副标题 + 覆盖层）
@@ -1568,11 +1699,10 @@ function KbScrollGrid:refreshLocalStatus()
     local view_h = (sc and sc.dimen and sc.dimen.h) or self.body_h_full
     local view_top = off - self.item_height
     local view_bottom = off + view_h + self.item_height
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
+    for _, cell in pairs(self.cell_by_entry) do
         if cell and not cell.is_header then
-            local row_idx = cell.row_idx or (math.floor((i - 1) / self.nb_cols) + 1)
-            local rb = self.row_bounds[row_idx]
+            local row_idx = cell.row_idx
+            local rb = row_idx and self.row_bounds[row_idx]
             if (not rb) or (rb.content_bottom >= view_top and rb.content_top <= view_bottom) then
                 self:_refreshCellLocalStatus(cell)
             else
@@ -1639,11 +1769,10 @@ function KbScrollGrid:_matchesLocalFilter(entry, q_lower)
 end
 
 -- 重建网格单元格 / 行索引（仅本地重排，不请求网络）
-function KbScrollGrid:_rebuildView()
+function KbScrollGrid:_rebuildView(no_repaint)
     -- 丢弃旧单元格前先释放已解码位图（C 内存不交给 Lua GC 终结器）
-    if self.cells then
-        for i = 1, #self.cells do
-            local cell = self.cells[i]
+    if self.cell_by_entry then
+        for _, cell in pairs(self.cell_by_entry) do
             if cell and cell.cover_image and type(cell.unloadCover) == "function" then
                 cell:unloadCover()
             end
@@ -1652,6 +1781,8 @@ function KbScrollGrid:_rebuildView()
     self.cells = {}
     self.cell_by_entry = {}
     self.row_bounds = {}
+    self.row_slots = {}
+    self._mounted_rows = {}
     self.built_items = 0
     self.rows_height = 0
     self._open_row = nil
@@ -1666,7 +1797,7 @@ function KbScrollGrid:_rebuildView()
     self:_reflowScroll(false)
     self:_updateTitleSubtitle()
     self:_refreshCoverQueue()
-    set_dirty_safe(self, "ui")
+    if not no_repaint then set_dirty_safe(self, "ui") end
 end
 
 -- 封面大小变更（设置页切换后由 CoverSizeChanged 事件触发）：仅网格模式生效，列数变化才重建
@@ -1712,10 +1843,11 @@ function KbScrollGrid:setLocalFilter(query)
         self.local_filter = q
         self.items = filtered
     end
-    self:_rebuildView()
+    self:_rebuildView(true)
     if self.has_toolbar then
-        self:refreshToolbar()
+        self:refreshToolbar(true)
     end
+    set_dirty_safe(self, "ui")
     if self.local_filter and self:_contentCount(self.items) == 0 then
         UIManager:show(InfoMessage:new{ text = T(_("没有匹配「%1」的系列"), self.local_filter), timeout = 2 })
     end
@@ -1732,9 +1864,9 @@ function KbScrollGrid:onCellSelect(cell)
         self.selected_count = self.selected_count + 1
     end
     cell:refreshOverlays()
-    cell:requestRepaint()
-    self:_updateSelBar()
+    self:_updateSelBar(true)
     self:_updateTitleSubtitle()
+    set_dirty_safe(self, "ui")
 end
 
 function KbScrollGrid:_detachBottom()
@@ -1830,9 +1962,131 @@ function KbScrollGrid:_appendCustomBlock(entry)
     }
 end
 
--- 把第 built_items+1 .. up_to 个条目建成单元格并追加到网格 / 列表（支持 kind=="header"/"custom" 整行区块）
+-- 行索引二分：第一条 content_bottom >= y 的行（行按纵向顺序单调递增）
+function KbScrollGrid:_firstRowAtOrAfter(y)
+    local rb = self.row_bounds
+    local lo, hi = 1, #rb
+    local ans = #rb + 1
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        if rb[mid].content_bottom >= y then
+            ans = mid
+            hi = mid - 1
+        else
+            lo = mid + 1
+        end
+    end
+    return ans
+end
+
+-- 行索引二分：最后一条 content_top <= y 的行
+function KbScrollGrid:_lastRowAtOrBefore(y)
+    local rb = self.row_bounds
+    local lo, hi = 1, #rb
+    local ans = 0
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        if rb[mid].content_top <= y then
+            ans = mid
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return ans
+end
+
+-- 给行槽位填入真实单元格控件（unmounted 占位符 -> HorizontalGroup）
+function KbScrollGrid:_mountRow(slot)
+    if slot.mounted then return end
+    local row = HorizontalGroup:new{ align = "top" }
+    table.insert(row, HorizontalSpan:new{ width = self.item_margin })
+    for idx = slot.first, slot.last do
+        local entry = self.items[idx]
+        if entry then
+            local cell = KbCell:new{
+                entry = entry,
+                menu = self,
+                height = self.item_height,
+                width = self.item_width,
+                show_parent = self.show_parent or self,
+                dimen = Geom:new{ x = 0, y = 0, w = self.item_width, h = self.item_height },
+            }
+            cell.row_idx = slot.row_idx
+            -- 网格已做过一次视口刷新后，新挂载的单元格先标记为陈旧，进入视口时再刷新
+            if self._local_refreshed then cell._local_stale = true end
+            self.cells[idx] = cell
+            self.cell_by_entry[entry] = cell
+            table.insert(row, cell)
+            table.insert(row, HorizontalSpan:new{ width = self.item_margin })
+        end
+    end
+    slot.row = row
+    slot.widget[1] = row
+    slot.mounted = true
+    self._mounted_rows[slot.row_idx] = slot
+end
+
+-- 卸载行：释放已解码封面与整个 KbCell 控件树，槽位换回等高占位符（滚动高度不变）
+function KbScrollGrid:_unmountRow(slot)
+    if not slot.mounted then return end
+    for idx = slot.first, slot.last do
+        local cell = self.cells[idx]
+        if cell then
+            if cell.cover_image and type(cell.unloadCover) == "function" then
+                cell:unloadCover()
+            end
+            self.cells[idx] = nil
+            local entry = cell.entry
+            if entry and self.cell_by_entry[entry] == cell then
+                self.cell_by_entry[entry] = nil
+            end
+        end
+    end
+    slot.row = nil
+    slot.widget[1] = VerticalSpan:new{ width = self.item_height }
+    slot.mounted = false
+    self._mounted_rows[slot.row_idx] = nil
+end
+
+-- 按当前滚动位置更新虚拟化窗口：挂载进入窗口的行、卸载离开滞回区的行
+function KbScrollGrid:_updateCellWindow()
+    if self._closing then return end
+    local sc = self.scroll
+    if not sc or not sc.dimen then return end
+    local view_h = sc.dimen.h or self.body_h_full or 0
+    if view_h <= 0 then return end
+    local off = sc._scroll_offset_y or 0
+    local mount_top = off - view_h * CELL_MOUNT_SCREENS
+    local mount_bottom = off + view_h + view_h * CELL_MOUNT_SCREENS
+    local keep_top = off - view_h * CELL_UNMOUNT_SCREENS
+    local keep_bottom = off + view_h + view_h * CELL_UNMOUNT_SCREENS
+    local changed = false
+    for row_idx, slot in pairs(self._mounted_rows) do
+        local rb = self.row_bounds[row_idx]
+        if (not rb) or rb.content_bottom < keep_top or rb.content_top > keep_bottom then
+            self:_unmountRow(slot)
+            changed = true
+        end
+    end
+    local first = self:_firstRowAtOrAfter(mount_top)
+    local last = self:_lastRowAtOrBefore(mount_bottom)
+    for row_idx = first, last do
+        local slot = self.row_slots[row_idx]
+        if slot and slot.kind == "cells" and not slot.mounted then
+            self:_mountRow(slot)
+            changed = true
+        end
+    end
+    if changed then
+        self.item_group:resetLayout()
+    end
+end
+
+-- 把第 built_items+1 .. up_to 个条目登记进布局计划（轻量：只算行位置 + 行槽位，不建单元格控件）
+-- 真实 KbCell 控件由 _updateCellWindow 按视口窗口挂载（大库不再一次性构造全部单元格）。
 -- 懒加载追加时若上一批最后一行未填满（如 20 个系列按 3 列排会余 1 格），
--- 继续往这一行里补单元格，避免每加载一页就在网格里留下一个空位。
+-- 继续往这一行里补条目，避免每加载一页就在网格里留下一个空位。
 function KbScrollGrid:_appendItems(up_to)
     if not up_to or up_to <= self.built_items then return end
     self:_detachBottom()
@@ -1853,9 +2107,9 @@ function KbScrollGrid:_appendItems(up_to)
             i = i + 1
             self.built_items = i - 1
         else
-            local cur_row, row_idx, cols
+            local slot, row_idx, cols
             if self._open_row and self._open_row.cols < self.nb_cols then
-                cur_row = self._open_row.row
+                slot = self._open_row.slot
                 row_idx = self._open_row.row_idx
                 cols = self._open_row.cols
             else
@@ -1863,14 +2117,14 @@ function KbScrollGrid:_appendItems(up_to)
                 table.insert(self.item_group, VerticalSpan:new{ width = self.item_margin })
                 self.rows_height = self.rows_height + self.item_margin
                 local content_top = self.rows_height
-                cur_row = HorizontalGroup:new{ align = "top" }
-                table.insert(cur_row, HorizontalSpan:new{ width = self.item_margin })
+                -- 行槽位：先用等高占位符（不创建单元格），进入视口窗口时由 _mountRow 换成真实控件
+                local row_holder = LeftContainer:new{
+                    dimen = Geom:new{ w = self.layout_w, h = self.item_height },
+                    VerticalSpan:new{ width = self.item_height },
+                }
                 row_idx = #self.row_bounds + 1
                 cols = 0
-                table.insert(self.item_group, LeftContainer:new{
-                    dimen = Geom:new{ w = self.layout_w, h = self.item_height },
-                    cur_row,
-                })
+                table.insert(self.item_group, row_holder)
                 self.rows_height = self.rows_height + self.item_height
                 local content_bottom = self.rows_height - 1
                 self.row_bounds[row_idx] = {
@@ -1880,7 +2134,13 @@ function KbScrollGrid:_appendItems(up_to)
                     content_bottom = content_bottom,
                     bottom = content_bottom,
                 }
+                slot = {
+                    kind = "cells", row_idx = row_idx, widget = row_holder,
+                    first = i, last = i - 1, cols = 0, mounted = false,
+                }
+                self.row_slots[row_idx] = slot
             end
+            local last_before = slot.last
             while i <= up_to and cols < self.nb_cols do
                 entry = self.items[i]
                 if not entry or entry.kind == "header" or entry.kind == "custom" then break end
@@ -1894,36 +2154,24 @@ function KbScrollGrid:_appendItems(up_to)
                 if self.meta_text_cb then
                     entry.meta_text = self.meta_text_cb(entry)
                 end
-                local cell = KbCell:new{
-                    entry = entry,
-                    menu = self,
-                    height = self.item_height,
-                    width = self.item_width,
-                    show_parent = self.show_parent or self,
-                    dimen = Geom:new{ x = 0, y = 0, w = self.item_width, h = self.item_height },
-                }
-                cell.row_idx = row_idx
-                -- 网格已做过一次视口刷新后，新追加的单元格先标记为陈旧，进入视口时再刷新
-                if self._local_refreshed then cell._local_stale = true end
-                self.cells[i] = cell
-                self.cell_by_entry[entry] = cell
-                table.insert(cur_row, cell)
-                table.insert(cur_row, HorizontalSpan:new{ width = self.item_margin })
+                slot.last = i
+                slot.cols = cols + 1
                 cols = cols + 1
                 i = i + 1
             end
-            -- 往已排版的 HorizontalGroup 里追加单元格后，必须清掉它缓存的尺寸/偏移表，
-            -- 否则下次 paintTo 仍按旧的 _offsets 索引新单元格会报 nil。
-            cur_row._size = nil
-            cur_row._offsets = nil
+            -- 已挂载的行被追加上新单元格（懒加载跨页补位）：先卸载，交给本次 _updateCellWindow 重挂整行
+            if slot.mounted and slot.last ~= last_before then
+                self:_unmountRow(slot)
+            end
             if cols < self.nb_cols then
-                self._open_row = { row = cur_row, row_idx = row_idx, cols = cols }
+                self._open_row = { slot = slot, row_idx = row_idx, cols = cols }
             else
                 self._open_row = nil
             end
             self.built_items = i - 1
         end
     end
+    self:_updateCellWindow()
     self:_attachBottom()
 end
 
@@ -2033,6 +2281,8 @@ end
 
 function KbScrollGrid:onScrollChanged()
     if self._relayouting or self._closing or not self._ready then return end
+    -- 同步更新虚拟化窗口：新滚入视口的行立即挂载单元格，避免滚动时露出空白；远行卸载释放内存
+    self:_updateCellWindow()
     -- 滚动过程中暂停异步封面局部刷新：滚动时单元格坐标持续变化，
     -- 若封面加载回调在 EPD 刷新队列中按旧坐标局部刷新，Kindle 上会出现错位/残影。
     -- 停稳 0.2s 后再补载封面，并整屏重绘一次收尾。
@@ -2066,7 +2316,7 @@ function KbScrollGrid:_maybeLoadMore()
     if not self.fetch_page and not self.fetch_more then return end
     if self.fetch_more then
         if not self.has_more then return end
-    elseif #self.items >= self:itemCount() then
+    elseif self:_contentCount(self.items) >= self:itemCount() then
         return
     end
     if self.fail_cooldown and os.time() < self.fail_cooldown then return end
@@ -2143,38 +2393,44 @@ function KbScrollGrid:_maybeLoadMore()
     end)
 end
 
--- 仅对当前视口附近（上下各多一行）的单元格排队下载封面
+-- 仅对当前可见视口内的单元格排队下载封面；视口外的已解码封面立即释放
+-- （每张解码后的网格封面在 KPW4 级设备上约 150KB，只保留屏幕内可见的几张，内存才可控）
 function KbScrollGrid:_refreshCoverQueue()
     if self._closing then return end
     local sc = self.scroll
     local off = sc._scroll_offset_y or 0
     local view_h = sc.dimen.h or self.body_h_full
-    local view_top = off - self.item_height
-    local view_bottom = off + view_h + self.item_height
-    -- 释放远离视口（上 1 屏之外 / 下 2 屏之外）的已解码封面，避免大库在 Kindle 上累积占用内存
-    local keep_top = off - view_h
-    local keep_bottom = off + 2 * view_h
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
+    local view_top = off
+    local view_bottom = off + view_h
+    -- 释放滚出视口的已解码封面；保留范围与可见视口一致，避免 8bpp 位图在后台成片堆积
+    local keep_top = view_top
+    local keep_bottom = view_bottom
+    for _, cell in pairs(self.cell_by_entry) do
         if cell and not cell.is_header and cell.cover_image then
-            local row_idx = cell.row_idx or (math.floor((i - 1) / self.nb_cols) + 1)
-            local rb = self.row_bounds[row_idx]
+            local rb = cell.row_idx and self.row_bounds[cell.row_idx]
             if rb and (rb.content_bottom < keep_top or rb.content_top > keep_bottom) then
                 cell:unloadCover()
             end
         end
     end
     local pending = {}
-    for i = 1, #self.cells do
-        local cell = self.cells[i]
-        if cell and not cell.is_header then
-            local row_idx = cell.row_idx or (math.floor((i - 1) / self.nb_cols) + 1)
-            local rb = self.row_bounds[row_idx]
-            if rb and rb.content_bottom >= view_top and rb.content_top <= view_bottom then
-                -- 刚滚进视口的单元格：本地状态此前只标记为陈旧，这里补刷一次
-                if cell._local_stale then self:_refreshCellLocalStatus(cell) end
-                if not cell.cover_loaded and cell.cover_url and cell.cover_url ~= "" then
-                    pending[#pending + 1] = cell
+    local first = self:_firstRowAtOrAfter(view_top)
+    local last = self:_lastRowAtOrBefore(view_bottom)
+    for row_idx = first, last do
+        local slot = self.row_slots[row_idx]
+        local rb = self.row_bounds[row_idx]
+        local row_h = rb and (rb.content_bottom - rb.content_top) or 0
+        local overlap = rb and (math.min(rb.content_bottom, view_bottom) - math.max(rb.content_top, view_top)) or 0
+        if slot and slot.kind == "cells" and slot.mounted and row_h > 0
+            and overlap >= row_h * COVER_ROW_MIN_VISIBLE_RATIO then
+            for idx = slot.first, slot.last do
+                local cell = self.cells[idx]
+                if cell then
+                    -- 刚滚进视口的单元格：本地状态此前只标记为陈旧，这里补刷一次
+                    if cell._local_stale then self:_refreshCellLocalStatus(cell) end
+                    if not cell.cover_loaded and cell.cover_url and cell.cover_url ~= "" then
+                        pending[#pending + 1] = cell
+                    end
                 end
             end
         end
@@ -2200,6 +2456,9 @@ function KbScrollGrid:_startCoverLoad(cell)
     local url = cell.cover_url
     local function finish(path)
         if self._closing or cell.cover_loaded or cell.cover_url ~= url then return end
+        -- 虚拟化卸载后单元格已不在网格里：丢弃这次回调（文件已在磁盘缓存，重挂时会重新命中）
+        local idx = cell.entry and cell.entry.idx
+        if not idx or self.cells[idx] ~= cell then return end
         if not path or not cell:setCoverFile(path) then cell:setCoverFailed() end
         -- 只更新内存中的单元格模型，不逐张触发 EPD 刷新：等这一批可见封面全部就绪后只刷新一次，
         -- 避免 50ms 一次的整屏重绘与 Kindle EPDC 异步扫描互相覆盖造成空白/错位。
@@ -2225,9 +2484,20 @@ function KbScrollGrid:_coverTick()
     self._cover_tick_n = (self._cover_tick_n or 0) + 1
     local pending = self.pending_covers
     if pending and #pending > 0 then
-        local cell = table.remove(pending, 1)
-        if cell and cell.cover_url and not cell.cover_loaded and not cell._cover_pending then
-            self:_startCoverLoad(cell)
+        -- 本地缓存命中时每 tick 最多取 6 张加快首屏呈现；未命中网络最多启动 1 张，避免并发冲击
+        local cached_taken, net_taken = 0, 0
+        while #pending > 0 and cached_taken < 6 and net_taken < 1 do
+            local cell = table.remove(pending, 1)
+            local still_mounted = cell and cell.entry and cell.entry.idx and self.cells[cell.entry.idx] == cell
+            if still_mounted and cell.cover_url and not cell.cover_loaded and not cell._cover_pending then
+                local hit = kbcover.getCached and kbcover.getCached(cell.cover_url) ~= nil
+                self:_startCoverLoad(cell)
+                if hit then
+                    cached_taken = cached_taken + 1
+                else
+                    net_taken = net_taken + 1
+                end
+            end
         end
     end
     -- 每 tick 无条件推进一次下载器：立即返回，封面回调在本调用内同步执行
@@ -2289,10 +2559,9 @@ function KbScrollGrid:onCloseWidget()
     self._cover_dirty = false
     -- 关页即取消本页排队的封面任务：回调不再回来（已下载的文件仍留在缓存）
     kbcover.asyncCancel(self)
-    -- 关闭时显式释放所有已解码封面
-    if self.cells then
-        for i = 1, #self.cells do
-            local cell = self.cells[i]
+    -- 关闭时显式释放所有已解码封面（只需处理已挂载的单元格，未挂载的没有位图）
+    if self.cell_by_entry then
+        for _, cell in pairs(self.cell_by_entry) do
             if cell and cell.cover_image and type(cell.unloadCover) == "function" then
                 cell:unloadCover()
             end
@@ -2484,6 +2753,7 @@ function KbListMenu:_buildListToolbar()
     local tb, row_h = build_kavita_toolbar(w, {
         fs = self.fs_toolbar or 15,
         filter_text = self.filter_text,
+        filter_icon = self.filter_icon,
         filter_cb = self.filter_cb and function() self.filter_cb(self) end or nil,
         sort_text = self.sort_text,
         sort_cb = self.sort_cb and function() self.sort_cb(self) end or nil,
@@ -2512,36 +2782,92 @@ function KbListMenu:isSelectionMode()
 end
 
 -- 选择模式下点列表区域空白处退出选择模式；非选择模式不消费点击
-function KbListMenu:onTapBlank()
+-- 已选中条目时收紧误触：仅点在末行下方大空白区才退出选择模式
+function KbListMenu:onTapBlank(arg, ges)
     if not self.selection_mode then return false end
+    if (self.sel_count or 0) > 0 then
+        local pos = ges and ges.pos
+        if not (pos and pos.y and self.item_group and #self.item_group > 0) then
+            return true
+        end
+        local last = self.item_group[#self.item_group]
+        local d = last and last.dimen
+        if not (d and d.y and d.h and pos.y > d.y + d.h + px(6)) then
+            return true
+        end
+    end
     self:setSelectionMode(false)
     return true
+end
+
+function KbListMenu:onClose()
+    if self.selection_mode then
+        self:setSelectionMode(false)
+        return true
+    end
+    return Menu.onClose(self)
+end
+
+-- 局部更新单个条目的勾选框（避免 200+ 行全量重建控件）
+function KbListMenu:_updateItemCheck(item)
+    if not item or not item.state or not item._check_slot then return false end
+    local d = item._check_d or self._check_d or math.max(px(22), px(math.max(20, math.floor(self.font_size or 18))))
+    local selected = self.sel_selected and self.sel_selected[item] and true or false
+    if item._check_selected == selected then return true end
+    item._check_selected = selected
+    item.state[item._check_slot] = make_check_widget(selected, d)
+    if item.state.resetLayout then item.state:resetLayout() end
+    return true
+end
+
+function KbListMenu:_listCoverSize()
+    -- 对齐网格列表模式（46×63dp）；若当前屏幕行高偏矮则按可用行高自适应缩减避免溢出
+    local target_w = px(46)
+    local target_h = math.floor(target_w * 1.38)
+    local row_h = self.item_dimen and self.item_dimen.h
+    if row_h and row_h > 0 then
+        local max_h = math.max(px(30), math.floor(row_h) - px(6))
+        if target_h > max_h then
+            target_h = max_h
+            target_w = math.max(px(22), math.floor(target_h / 1.38))
+        end
+    end
+    return target_w, target_h
 end
 
 function KbListMenu:_applySelectionState()
     local fs = self.font_size or 18
     local d = math.max(px(22), px(math.max(20, math.floor(fs))))
+    self._check_d = d
     local pad = px(7)
     local gap = px(9)
     if self.cover_mode then
-        local cover_w = px(30)
-        local cover_h = math.floor(cover_w * 1.38)
+        local cover_w, cover_h = self:_listCoverSize()
         local tail = px(3)
         for _, item in ipairs(self.item_table) do
-            if not item._coverbox then
+            if not item._coverbox or item._cover_w ~= cover_w or item._cover_h ~= cover_h then
+                if item._coverbox and item._coverbox.freeCover then item._coverbox:freeCover() end
                 item._coverbox = make_row_cover(cover_w, cover_h, fs)
+                item._cover_w = cover_w
+                item._cover_h = cover_h
             end
             item._coverbox:setLocalCount(item.local_count or 0)
             if self.selection_mode then
+                local selected = self.sel_selected and self.sel_selected[item] and true or false
+                item._check_d = d
+                item._check_slot = 2
+                item._check_selected = selected
                 item.state = HorizontalGroup:new{
                     align = "center",
                     HorizontalSpan:new{ width = pad },
-                    make_check_widget(self.sel_selected and self.sel_selected[item] and true or false, d),
+                    make_check_widget(selected, d),
                     HorizontalSpan:new{ width = gap },
                     item._coverbox,
                 }
                 self._sel_state_w = pad + d + gap + cover_w + tail
             else
+                item._check_slot = nil
+                item._check_selected = nil
                 item.state = HorizontalGroup:new{
                     align = "center",
                     HorizontalSpan:new{ width = pad },
@@ -2553,14 +2879,20 @@ function KbListMenu:_applySelectionState()
     elseif self.selection_mode then
         self._sel_state_w = pad + d + gap
         for _, item in ipairs(self.item_table) do
+            local selected = self.sel_selected and self.sel_selected[item] and true or false
+            item._check_d = d
+            item._check_slot = 2
+            item._check_selected = selected
             item.state = HorizontalGroup:new{
                 HorizontalSpan:new{ width = pad },
-                make_check_widget(self.sel_selected and self.sel_selected[item] and true or false, d),
+                make_check_widget(selected, d),
             }
         end
     else
         self._sel_state_w = nil
         for _, item in ipairs(self.item_table) do
+            item._check_slot = nil
+            item._check_selected = nil
             item.state = nil
         end
     end
@@ -2610,37 +2942,47 @@ function KbListMenu:_coverTick()
     self._cover_timer = nil
     if self._closing then return end
     self._cover_tick_n = (self._cover_tick_n or 0) + 1
-    local item = table.remove(self.cover_queue or {}, 1)
-    if item and item._coverbox and item.cover_url and not item._cover_pending
-        and not item._cover_failed and not item._coverbox.loaded then
-        local url = item.cover_url
-        local function finish(path)
-            -- 回调结束（成功 / 失败 / 因翻页丢弃）先复位在途标记
-            item._cover_pending = false
-            if path == nil then item._cover_failed = true end
-            -- 关闭 / 条目已换封面 / 已翻到别的页（updateItems 已释放封面并复位 _cover_requested）：丢弃结果
-            if not self._closing and item.cover_url == url and item._cover_requested
-                and path and item._coverbox and item._coverbox.setCoverFile then
-                if item._coverbox:setCoverFile(path) then
-                    self._cover_dirty = true
-                else
-                    -- 封面已下载但无法解码：不再重试同一张图
-                    item._cover_failed = true
+    local queue = self.cover_queue or {}
+    local cached_taken, net_taken = 0, 0
+    while #queue > 0 and cached_taken < 6 and net_taken < 1 do
+        local item = table.remove(queue, 1)
+        if item and item._coverbox and item.cover_url and not item._cover_pending
+            and not item._cover_failed and not item._coverbox.loaded then
+            local url = item.cover_url
+            local hit = kbcover.getCached and kbcover.getCached(url) ~= nil
+            local function finish(path)
+                -- 回调结束（成功 / 失败 / 因翻页丢弃）先复位在途标记
+                item._cover_pending = false
+                if path == nil then item._cover_failed = true end
+                -- 关闭 / 条目已换封面 / 已翻到别的页（updateItems 已释放封面并复位 _cover_requested）：丢弃结果
+                if not self._closing and item.cover_url == url and item._cover_requested
+                    and path and item._coverbox and item._coverbox.setCoverFile then
+                    if item._coverbox:setCoverFile(path) then
+                        self._cover_dirty = true
+                    else
+                        -- 封面已下载但无法解码：不再重试同一张图
+                        item._cover_failed = true
+                    end
+                end
+                -- 翻走时在途、翻回来：重新排队（已失败的条目由 _queueVisibleCovers 跳过，不再无限重试）
+                if not self._closing and not item._cover_failed and item.cover_url
+                    and item._coverbox and not item._coverbox.loaded and item_on_page(self, item) then
+                    self:_queueVisibleCovers()
                 end
             end
-            -- 翻走时在途、翻回来：重新排队（已失败的条目由 _queueVisibleCovers 跳过，不再无限重试）
-            if not self._closing and not item._cover_failed and item.cover_url
-                and item._coverbox and not item._coverbox.loaded and item_on_page(self, item) then
-                self:_queueVisibleCovers()
+            item._cover_pending = true
+            local ok = kbcover.asyncFetch(url, function(path)
+                finish(path)
+            end, self)
+            if not ok then
+                -- 下载器不可用：回退同步下载
+                finish(kbcover.get(url))
             end
-        end
-        item._cover_pending = true
-        local ok = kbcover.asyncFetch(url, function(path)
-            finish(path)
-        end, self)
-        if not ok then
-            -- 下载器不可用：回退同步下载
-            finish(kbcover.get(url))
+            if hit then
+                cached_taken = cached_taken + 1
+            else
+                net_taken = net_taken + 1
+            end
         end
     end
     -- 每 tick 推进一次下载器：立即返回，封面回调在本调用内同步执行
@@ -2750,9 +3092,16 @@ function KbListMenu:toggleSelectItem(item)
         self.sel_selected[item] = true
         self.sel_count = self.sel_count + 1
     end
-    self:_applySelectionState()
+    -- 局部更新该行勾选框，避免 200+ 行全量重建控件
+    if not self:_updateItemCheck(item) then
+        self:_applySelectionState()
+        self:_updateTitleSubtitle()
+        self:updateItems(1)
+        return
+    end
     self:_updateTitleSubtitle()
-    self:updateItems(1)
+    self:_updateSelBar()
+    set_dirty_safe(self, "ui")
 end
 
 function KbListMenu:selectAllToggle()
@@ -2767,9 +3116,22 @@ function KbListMenu:selectAllToggle()
         end
         self.sel_count = total
     end
-    self:_applySelectionState()
+    local all_ok = true
+    for _, item in ipairs(self.item_table) do
+        if not self:_updateItemCheck(item) then
+            all_ok = false
+            break
+        end
+    end
+    if not all_ok then
+        self:_applySelectionState()
+        self:_updateTitleSubtitle()
+        self:updateItems(1)
+        return
+    end
     self:_updateTitleSubtitle()
-    self:updateItems(1)
+    self:_updateSelBar()
+    set_dirty_safe(self, "ui")
 end
 
 function KbListMenu:onMenuSelect(item)

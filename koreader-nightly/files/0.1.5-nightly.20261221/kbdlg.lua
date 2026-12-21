@@ -92,8 +92,8 @@ function kbdlg.showProgressToast(kbpages, title_text, expected, initial_text)
         text_font_bold = false,
         bordersize = 1,
         radius = px(17),
-        padding_h = px(18),
-        padding_v = px(6),
+        padding_h = px(24),
+        padding_v = px(9),
         margin = 0,
         callback = function() toast:cancel() end,
     }
@@ -121,11 +121,24 @@ function kbdlg.showProgressToast(kbpages, title_text, expected, initial_text)
     local root = InputContainer:new{
         dimen = screen_dimen:copy(),
         ges_events = {
-            -- 吞掉弹窗外的点击，避免穿透到底下书架
+            -- 吞掉弹窗外的点击 / 长按 / 滑动 / 拖拽，避免穿透到底下书架
             TapBlock = { GestureRange:new{ ges = "tap", range = function() return root.dimen end } },
+            HoldBlock = { GestureRange:new{ ges = "hold", range = function() return root.dimen end } },
+            SwipeBlock = { GestureRange:new{ ges = "swipe", range = function() return root.dimen end } },
+            PanBlock = { GestureRange:new{ ges = "pan", range = function() return root.dimen end } },
+        },
+        key_events = {
+            Back = { { "Back" } },
         },
     }
     function root:onTapBlock() return true end
+    function root:onHoldBlock() return true end
+    function root:onSwipeBlock() return true end
+    function root:onPanBlock() return true end
+    function root:onBack()
+        toast:cancel()
+        return true
+    end
     cancel_btn.show_parent = root
     root.cancel_btn = cancel_btn
     root[1] = CenterContainer:new{
@@ -216,17 +229,33 @@ function kbdlg.collectVolumeDownloadTargets(kbpages, entries, series_title, seri
 end
 
 -- 系列多选 → 逐个读取系列 OPDS feed，汇总尚未下载的卷册
--- fetch_feed 可注入（单测用）；返回 targets, skipped, failed_series
+-- fetch_feed 可注入（单测用）；opts 支持 should_cancel() / on_progress(idx, total, title)
+-- 返回 targets, skipped, failed_series, cancelled
 function kbdlg.collectSeriesDownloadTargets(kbpages, series_entries, fetch_feed, opts)
     fetch_feed = fetch_feed or function(url) return kbopds.fetchFeed(url) end
     opts = opts or {}
     local targets, seen_paths = {}, {}
     local skipped, failed_series = 0, 0
-    for _, e in ipairs(series_entries or {}) do
+    local cancelled = false
+    local total = #(series_entries or {})
+    local should_cancel = opts.should_cancel
+    local on_progress = opts.on_progress
+    for idx, e in ipairs(series_entries or {}) do
+        if should_cancel and should_cancel() then
+            cancelled = true
+            break
+        end
+        if on_progress then
+            pcall(on_progress, idx, total, e and e.text or "")
+        end
         if e and e.kind == "series" then
             local url = e.href or (e.id and kbopds.series_url(e.id)) or nil
             local feed, err
             if url then feed, err = fetch_feed(url) end
+            if should_cancel and should_cancel() then
+                cancelled = true
+                break
+            end
             if not feed then
                 failed_series = failed_series + 1
                 logger.warn("KavitaBooks: batch series fetch failed", tostring(e.id or ""), tostring(err))
@@ -254,7 +283,7 @@ function kbdlg.collectSeriesDownloadTargets(kbpages, series_entries, fetch_feed,
             end
         end
     end
-    return targets, skipped, failed_series
+    return targets, skipped, failed_series, cancelled
 end
 
 -- 串行下载 targets；沿用单本下载的 .part 清理、完整性校验、replaceFile 与 docHash 去重。
@@ -284,10 +313,22 @@ function kbdlg.runBatchDownload(kbpages, targets, opts)
             local result = { done = done, skipped = skipped, failed = failed, cancelled = cancelled }
             if opts.on_finish then pcall(opts.on_finish, result) end
             if cancelled then
-                if done > 0 then
-                    UIManager:show(InfoMessage:new{ text = T(_("已取消下载（已下载 %1 本）"), done), timeout = 3 })
+                if skipped == 0 and failed == 0 then
+                    if done > 0 then
+                        UIManager:show(InfoMessage:new{ text = T(_("已取消下载（已下载 %1 本）"), done), timeout = 3 })
+                    else
+                        UIManager:show(InfoMessage:new{ text = _("已取消下载"), timeout = 3 })
+                    end
                 else
-                    UIManager:show(InfoMessage:new{ text = _("已取消下载"), timeout = 3 })
+                    local parts = {}
+                    if done > 0 then parts[#parts + 1] = T(_("已下载 %1 本"), done) end
+                    if skipped > 0 then parts[#parts + 1] = T(_("跳过 %1 本"), skipped) end
+                    if failed > 0 then parts[#parts + 1] = T(_("失败 %1 本"), failed) end
+                    local cmsg = T(_("已取消下载（%1）"), table.concat(parts, "，"))
+                    if first_err and failed >= 1 then
+                        cmsg = cmsg .. "\n" .. tostring(first_err)
+                    end
+                    UIManager:show(InfoMessage:new{ text = cmsg, timeout = 5 })
                 end
                 return
             end
@@ -305,7 +346,7 @@ function kbdlg.runBatchDownload(kbpages, targets, opts)
                 else
                     msg = T(_("已下载 %1 本，失败 %2 本"), done, failed)
                 end
-                if first_err and failed == 1 then
+                if first_err and failed >= 1 then
                     msg = msg .. "\n" .. tostring(first_err)
                 end
             end
@@ -448,9 +489,27 @@ function kbdlg.confirmDownloadSeries(kbpages, grid, entries)
             UIManager:close(dlg)
             kbpages._dev_last_confirm = nil
             NetworkMgr:runWhenConnected(function()
-                local busy = kbpages._helpers.show_busy(_("正在读取所选系列的卷册列表…"))
-                local targets, skipped, failed_series = kbpages.collectSeriesDownloadTargets(actual)
-                kbpages._helpers.close_busy(busy)
+                local total_series = #actual
+                local busy_toast = kbdlg.showProgressToast(kbpages,
+                    _("正在读取所选系列的卷册列表…"), total_series,
+                    T(_("正在读取系列 0/%1"), total_series))
+                local targets, skipped, failed_series, cancelled = kbpages.collectSeriesDownloadTargets(actual, nil, {
+                    should_cancel = function()
+                        if UIManager.drainInput then UIManager:drainInput() end
+                        return busy_toast.cancelled
+                    end,
+                    on_progress = function(idx, total, title)
+                        if busy_toast.cancelled then return end
+                        busy_toast:setTitle(T(_("正在读取系列 %1/%2：%3"), idx, total, kbpages._helpers.shorten_chars(title or "", 16)))
+                        busy_toast:setProgress(idx - 1, total)
+                        UIManager:forceRePaint()
+                    end,
+                })
+                busy_toast:close()
+                if cancelled then
+                    UIManager:show(InfoMessage:new{ text = _("已取消下载"), timeout = 3 })
+                    return
+                end
                 if #targets == 0 then
                     if failed_series > 0 then
                         UIManager:show(InfoMessage:new{

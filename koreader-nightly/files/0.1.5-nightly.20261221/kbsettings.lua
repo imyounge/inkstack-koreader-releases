@@ -384,6 +384,10 @@ function kbsettings.getDefaultDownloadDir()
     return DataStorage:getDataDir() .. "/kavita"
 end
 
+function kbsettings.getRawDownloadDir()
+    return trim(get():readSetting("download_dir"))
+end
+
 function kbsettings.getDownloadDir()
     local default_dir = kbsettings.getDefaultDownloadDir()
     local d = trim(get():readSetting("download_dir"))
@@ -583,6 +587,10 @@ local function clamp_shelf_name(s)
     end
     if #chars <= MAX_SHELF_NAME_CHARS then return table.concat(chars) end
     return table.concat(chars, "", 1, MAX_SHELF_NAME_CHARS)
+end
+
+function kbsettings.getRawShelfName()
+    return trim(get():readSetting("shelf_name"))
 end
 
 function kbsettings.getShelfName()

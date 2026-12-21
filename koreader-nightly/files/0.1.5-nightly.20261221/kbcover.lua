@@ -243,10 +243,11 @@ function kbcover.download(url)
         local ext = image_kind(tmp)
         if ext then
             local dest = base .. "." .. ext
-            -- 同一 key 之前缓存过其它图片格式（例如 jpg → png）时清掉旧扩展名，避免读到旧封面
+            -- 同一 key 之前缓存过其它图片格式（例如 jpg → png）时清掉旧扩展名与旧缩小副本，避免读到旧封面
             for _, other in ipairs(COVER_EXTS) do
                 if other ~= ext then os.remove(base .. "." .. other) end
             end
+            os.remove(base .. ".s.jpg")
             os.remove(dest)
             local renamed, err = os.rename(tmp, dest)
             if renamed then
@@ -298,7 +299,7 @@ function kbcover.cleanupTemp()
     return removed
 end
 
--- 清空封面缓存目录里的所有缓存文件；返回删除数量（目录保留）
+-- 清空封面缓存目录里的缓存文件（跳过 .tmp，与 cacheUsage 统计口径一致；.tmp 由 cleanupTemp 清理）；返回删除数量（目录保留）
 function kbcover.clearCache()
     local dir = kbcover.cacheDir()
     if lfs.attributes(dir, "mode") ~= "directory" then return 0 end
@@ -306,7 +307,7 @@ function kbcover.clearCache()
     local ok, iter, state = pcall(lfs.dir, dir)
     if not ok then return 0 end
     for name in iter, state do
-        if name ~= "." and name ~= ".." then
+        if name ~= "." and name ~= ".." and not name:match("%.tmp$") then
             names[#names + 1] = name
         end
     end
@@ -840,6 +841,7 @@ local function fetch_one(task)
             for _, other in ipairs(COVER_EXTS) do
                 if other ~= ext then os.remove(task.base .. "." .. other) end
             end
+            os.remove(task.base .. ".s.jpg")
             os.remove(dest)
             local renamed, rerr = os.rename(tmp, dest)
             if not renamed then fail(rerr or "rename failed") end

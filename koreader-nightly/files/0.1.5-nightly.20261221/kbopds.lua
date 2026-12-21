@@ -435,7 +435,7 @@ function kbopds.search_series(query)
     end
     if not is_search_feed_content_type(headers_or_err) then
         logger.warn("KavitaBooks: Kavita search bad content-type", search_content_type(headers_or_err))
-        return nil, _("响应不是有效的 OPDS feed（Content-Type 不是 application/atom+xml）")
+        return nil, _("响应不是有效的 OPDS feed（Content-Type 需为 application/atom+xml、application/xml 或 text/xml）")
     end
     local ok, feed = pcall(function() return KBParser:parse(body) end)
     if not ok or type(feed) ~= "table" or type(feed.feed) ~= "table" then
