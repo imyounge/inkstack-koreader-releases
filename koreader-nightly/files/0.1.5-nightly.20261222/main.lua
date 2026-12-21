@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261222"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 511090
+local PLUGIN_VERSION_CODE = 511095
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -1841,7 +1841,17 @@ function KavitaBooks:showSettingsDialog(on_saved, state)
         orig_configured = kbsettings.isConfigured(),
     }
     local hub
+    local function remember_scroll()
+        if hub and type(hub.getScrolledOffset) == "function" then
+            local off = hub:getScrolledOffset()
+            if off and type(off.y) == "number" then
+                state.scroll_x = off.x or 0
+                state.scroll_y = off.y
+            end
+        end
+    end
     local function close_hub()
+        remember_scroll()
         if hub then UIManager:close(hub) end
     end
     local function reopen_hub()
@@ -2133,6 +2143,9 @@ function KavitaBooks:showSettingsDialog(on_saved, state)
         title = T(_("%1设置"), kbsettings.getShelfName()),
         buttons = buttons,
     }
+    if state.scroll_y and state.scroll_y > 0 then
+        hub:setScrolledOffset({ x = state.scroll_x or 0, y = state.scroll_y })
+    end
     UIManager:show(hub)
 end
 
