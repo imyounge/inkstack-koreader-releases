@@ -95,17 +95,17 @@ local function text_width(text, fs, bold)
     return (measure_text(text, Font:getFace("cfont", fs), bold))
 end
 -- 按可用像素宽度截断 utf8 文本（中文按字符截断，末尾加省略号）
-local function truncate_to_width(text, fs, max_w)
+local function truncate_to_width(text, fs, max_w, bold)
     if not text or text == "" then return "" end
     local face = Font:getFace("cfont", fs)
-    if select(1, measure_text(text, face, false)) <= max_w then return text end
+    if select(1, measure_text(text, face, bold)) <= max_w then return text end
     local chars = util.splitToChars(text)
     local ell = "…"
-    local ell_w = select(1, measure_text(ell, face, false))
+    local ell_w = select(1, measure_text(ell, face, bold))
     local out = {}
     local w = 0
     for i = 1, #chars do
-        local cw = select(1, measure_text(chars[i], face, false))
+        local cw = select(1, measure_text(chars[i], face, bold))
         if w + cw + ell_w > max_w then break end
         out[#out + 1] = chars[i]
         w = w + cw
@@ -120,10 +120,18 @@ local function make_line(w, color)
     }
 end
 
-local function read_progress_label(ratio)
+local function read_progress_label(ratio, chapter)
     if not ratio or ratio < 0.005 then return nil end
-    if ratio >= 0.995 then return _("已读完") end
-    return string.format(_("已读 %d%%"), math.floor(ratio * 100 + 0.5))
+    local base
+    if ratio >= 0.995 then
+        base = _("已读完")
+    else
+        base = string.format(_("已读 %d%%"), math.floor(ratio * 100 + 0.5))
+    end
+    if chapter and chapter ~= "" then
+        return T(_("%1 · 读到 %2"), base, chapter)
+    end
+    return base
 end
 
 ------------------------------------------------------------------------
@@ -455,7 +463,7 @@ function KbCell:buildProgressWidget(info)
     local bar_w = math.max(20, self.inner_cover_w - px(12))
     local bar_h = math.max(4, px(4))
     local label = TextWidget:new{
-        text = info.text or "",
+        text = truncate_to_width(info.text or "", fs, bar_w, true),
         face = Font:getFace("cfont", fs),
         bold = true,
     }
@@ -477,15 +485,16 @@ function KbCell:buildProgressWidget(info)
     }
 end
 
-function KbCell:buildListReadRow(ratio)
+function KbCell:buildListReadRow(ratio, chapter)
     local fs = math.max(10, math.floor((self.menu.title_font_size or 18) * 0.66))
+    local bar_w = math.min(px(110), math.max(px(48), math.floor(self.menu.list_text_w * 0.18)))
+    local max_label_w = math.max(px(30), self.menu.list_text_w - bar_w - px(6))
     local label = TextWidget:new{
-        text = read_progress_label(ratio) or "",
+        text = truncate_to_width(read_progress_label(ratio, chapter) or "", fs, max_label_w, false),
         face = Font:getFace("cfont", fs),
         bold = false,
         fgcolor = Blitbuffer.COLOR_DARK_GRAY,
     }
-    local bar_w = math.min(px(110), math.max(px(48), math.floor(self.menu.list_text_w * 0.18)))
     local bar_h = math.max(3, px(4))
     local bar = ProgressWidget:new{
         width = bar_w, height = bar_h,
@@ -535,18 +544,22 @@ function KbCell:_applyListTextWidth(w)
     if self.row_group then self.row_group:resetLayout() end
 end
 
--- 列表行文字区内的阅读进度条 + 百分比（无进度时收起，不占高度）
+-- 列表行文字区内的阅读进度条 + 百分比/当前话（无进度时收起，不占高度）
 function KbCell:updateReadRow()
     if not self.read_row then return end
     local ratio = self.entry and self.entry._read_ratio
+    local chapter = self.entry and self.entry._read_chapter
     if self.entry and (self.entry.webdav or self.entry.hide_read_progress) then ratio = nil end
     if ratio and ratio < 0.005 then ratio = nil end
-    if ratio == self._read_row_ratio then return end
+    if not ratio then chapter = nil end
+    local key = tostring(ratio) .. "|" .. tostring(chapter or "")
+    if key == self._read_row_key then return end
+    self._read_row_key = key
     self._read_row_ratio = ratio
     if ratio then
         self.read_row[1] = VerticalGroup:new{
             align = "left",
-            self:buildListReadRow(ratio),
+            self:buildListReadRow(ratio, chapter),
             VerticalSpan:new{ width = self.menu.gap_title or px(2) },
         }
     else
@@ -558,10 +571,15 @@ end
 
 function KbCell:updateReadInfo()
     local ratio = self.entry and self.entry._read_ratio
+    local chapter = self.entry and self.entry._read_chapter
     if self.entry and (self.entry.webdav or self.entry.hide_read_progress) then ratio = nil end
     if ratio and ratio >= 0.005 then
-        if not self.read_info or self.read_info.ratio ~= ratio then
-            self.read_info = { ratio = ratio, text = read_progress_label(ratio) or "" }
+        if not self.read_info or self.read_info.ratio ~= ratio or self.read_info.chapter ~= (chapter or "") then
+            self.read_info = {
+                ratio = ratio,
+                chapter = chapter or "",
+                text = read_progress_label(ratio, chapter) or "",
+            }
         end
     else
         self.read_info = nil
@@ -1704,7 +1722,9 @@ function KbScrollGrid:_refreshCellLocalStatus(cell)
             e.local_count = self.local_count_cb(e) or 0
         end
         if self.read_progress_cb then
-            e._read_ratio = self.read_progress_cb(e)
+            local r, ch = self.read_progress_cb(e)
+            e._read_ratio = r
+            e._read_chapter = ch
         end
         if self.meta_text_cb then
             e.meta_text = self.meta_text_cb(e)
@@ -2190,7 +2210,9 @@ function KbScrollGrid:_appendItems(up_to)
                     entry.local_count = self.local_count_cb(entry) or 0
                 end
                 if (entry.kind == "series" or entry.kind == "book") and self.read_progress_cb then
-                    entry._read_ratio = self.read_progress_cb(entry)
+                    local r, ch = self.read_progress_cb(entry)
+                    entry._read_ratio = r
+                    entry._read_chapter = ch
                 end
                 if self.meta_text_cb then
                     entry.meta_text = self.meta_text_cb(entry)

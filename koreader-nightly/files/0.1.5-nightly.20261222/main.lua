@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261222"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 510921
+local PLUGIN_VERSION_CODE = 511056
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -100,6 +100,42 @@ function KavitaBooks:onDispatcherRegisterActions()
     })
 end
 
+local SIMPLEUI_START_WITH_HOME = "homescreen_simpleui"
+
+-- SimpleUI 首次运行会把 G_reader_settings.start_with 设为 homescreen_simpleui，
+-- 并在 FileManager.onShow 后 defer 打开自己的主页；若墨栈也自动打开书架，后入栈的墨栈会被盖住。
+local function simpleui_startup_conflict_active()
+    if not kbsettings.getAutoOpenOnStartup() then return false end
+    local grs = rawget(_G, "G_reader_settings")
+    if not grs or type(grs.readSetting) ~= "function" then return false end
+    local ok_sw, start_with = pcall(grs.readSetting, grs, "start_with")
+    if not ok_sw or start_with ~= SIMPLEUI_START_WITH_HOME then return false end
+    -- SimpleUI 未安装 / 被 KOReader 禁用时不会加载 infra/sui_config；插件内关闭时检查 simpleui_enabled。
+    if not package.loaded["infra/sui_config"] then return false end
+    local store = package.loaded["infra/sui_store"]
+    if store and type(store.get) == "function" then
+        local ok_en, enabled = pcall(store.get, store, "simpleui_enabled")
+        if ok_en and enabled == false then return false end
+    end
+    return true
+end
+
+local function simpleui_homescreen_on_stack()
+    local stack = UIManager._window_stack
+    if type(stack) ~= "table" then return false end
+    for i = 1, #stack do
+        local w = stack[i] and stack[i].widget
+        if w and w.name == "homescreen" then return true end
+    end
+    return false
+end
+
+local function top_widget_is_kavita_bookshelf()
+    local stack = UIManager._window_stack
+    local top = type(stack) == "table" and stack[#stack] and stack[#stack].widget
+    return top and top.name == "kavita_scroll_grid" or false
+end
+
 function KavitaBooks:init()
     logger.info("KavitaBooks: init", self.ui and self.ui.document and "reader" or "filemanager")
     -- 记录 ReaderUI 打开的书文件：用于区分「从 Kavita 打开的书」与用户从别处打开的另一本书
@@ -129,10 +165,42 @@ function KavitaBooks:init()
             and not package.loaded["kavitabooks_startup_autoopen_done"]
             and kbsettings.getAutoOpenOnStartup() then
         package.loaded["kavitabooks_startup_autoopen_done"] = true
-        UIManager:nextTick(function()
+        -- 稍后一拍再判定：SimpleUI 插件在本插件 init 之后才初始化，
+        -- 首次运行会在那时写入 start_with=homescreen_simpleui 并安装 onShow 补丁。
+        UIManager:scheduleIn(0.05, function()
             if not kbsettings.getAutoOpenOnStartup() then return end
             if not self.ui or self.ui.document then return end
-            self:showBookshelf()
+            local function open_startup_bookshelf()
+                self:showBookshelf()
+                if simpleui_startup_conflict_active() then
+                    UIManager:nextTick(function()
+                        self:showSimpleUIConflictDialog()
+                    end)
+                end
+            end
+            if not simpleui_startup_conflict_active() then
+                open_startup_bookshelf()
+                return
+            end
+            -- 用户未处理 SimpleUI 启动主页设置时自动协调：
+            -- 等 SimpleUI 主页先入栈，再把墨栈书架放上去，避免被覆盖。
+            local stack_has_list = type(UIManager._window_stack) == "table"
+            local function wait_for_simpleui(waited)
+                if not kbsettings.getAutoOpenOnStartup() then return end
+                if not self.ui or self.ui.document then return end
+                local homeshown = stack_has_list and simpleui_homescreen_on_stack() or false
+                local fallback_ready = (not stack_has_list) and waited >= 0.15 or false
+                if homeshown or fallback_ready or waited >= 1.5 then
+                    logger.info("KavitaBooks: SimpleUI startup conflict coordinated",
+                        "homescreen=" .. tostring(homeshown), "waited=" .. tostring(waited))
+                    open_startup_bookshelf()
+                    return
+                end
+                UIManager:scheduleIn(0.05, function()
+                    wait_for_simpleui(waited + 0.05)
+                end)
+            end
+            wait_for_simpleui(0)
         end)
     end
     -- 开发/自动化测试用：设置 KAVITA_DEV_AUTOSHOW=1 启动后自动打开书架（每个进程只触发一次，
@@ -150,6 +218,34 @@ function KavitaBooks:init()
             end)
         end
     end
+end
+
+function KavitaBooks:showSimpleUIConflictDialog()
+    if package.loaded["kavitabooks_simpleui_conflict_prompted"] then return end
+    package.loaded["kavitabooks_simpleui_conflict_prompted"] = true
+    local dlg
+    dlg = ConfirmBox:new{
+        text = _("检测到 SimpleUI 也设置为启动主页。已自动将墨栈置顶显示；建议关闭 SimpleUI 启动主页，避免以后每次启动都需要协调。"),
+        ok_text = _("关闭 SimpleUI 启动主页"),
+        cancel_text = _("暂不处理"),
+        ok_callback = function()
+            local grs = rawget(_G, "G_reader_settings")
+            if grs and type(grs.saveSetting) == "function" then
+                pcall(grs.saveSetting, grs, "start_with", "filemanager")
+                if type(grs.flush) == "function" then pcall(grs.flush, grs) end
+            end
+            logger.info("KavitaBooks: SimpleUI startup home disabled by user")
+            UIManager:show(InfoMessage:new{
+                text = _("已关闭 SimpleUI 启动主页，下次启动 KOReader 将只进入墨栈"),
+                timeout = 3,
+            })
+        end,
+        cancel_callback = function()
+            logger.info("KavitaBooks: SimpleUI startup conflict left for coordination")
+        end,
+    }
+    self._simpleui_conflict_dialog = dlg
+    UIManager:show(dlg)
 end
 
 -- 文末事件优先接管：ReaderStatus 在 ReaderUI 中排在插件之前，

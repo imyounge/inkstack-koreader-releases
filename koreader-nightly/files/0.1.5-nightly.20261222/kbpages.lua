@@ -2519,6 +2519,16 @@ function kbpages.localBookProgress(path)
     return ratio, read_at
 end
 
+local function normalize_chapter_label(raw)
+    if type(raw) ~= "string" then return nil end
+    raw = raw:gsub("^%s+", ""):gsub("%s+$", "")
+    if raw == "" then return nil end
+    if raw:match("^%d+$") then
+        return T(_("第 %1 话"), tostring(tonumber(raw)))
+    end
+    return raw
+end
+
 -- 扫描某个系列目录：有效本地书数量 / 大小 / 下载时间 / 最近阅读时间 / 最大阅读进度
 function kbpages.localSeriesStats(title, series_key, opts)
     if type(series_key) == "table" then
@@ -2529,6 +2539,8 @@ function kbpages.localSeriesStats(title, series_key, opts)
     local dirs = resolve_readable_series_dirs(title or "", series_key, opts)
     if #dirs == 0 then return st end
     local seen_names = {}
+    local latest_name, latest_ts = nil, 0
+    local best_name, best_ratio = nil, nil
     for _, item in ipairs(dirs) do
         local ok, iter, state = pcall(lfs.dir, item.dir)
         if ok then
@@ -2543,9 +2555,29 @@ function kbpages.localSeriesStats(title, series_key, opts)
                         if (attr.modification or 0) > st.downloaded_at then st.downloaded_at = attr.modification or 0 end
                         local ratio, read_at = kbpages.localBookProgress(full)
                         if ratio and (not st.progress or ratio > st.progress) then st.progress = ratio end
+                        if ratio and (not best_ratio or ratio > best_ratio or (ratio == best_ratio and (read_at or 0) > (latest_ts or 0))) then
+                            best_ratio = ratio
+                            best_name = name
+                        end
                         if (read_at or 0) > st.read_at then st.read_at = read_at end
+                        if (read_at or 0) > latest_ts and (ratio or (read_at or 0) > 0) then
+                            latest_ts = read_at or 0
+                            latest_name = name
+                        end
                     end
                 end
+            end
+        end
+    end
+    -- 卷册列表里没有单独记录“当前卷”时，用最近阅读的本机文件（无阅读记录则用进度最高者）给出读到第几话
+    local chapter_name = latest_name or best_name
+    if chapter_name and chapter_name ~= "" then
+        local base = chapter_name:gsub("%.[^%.]+$", "")
+        if base ~= "" then
+            local label = chapter_display_title(title, base)
+            label = normalize_chapter_label(label)
+            if label and label ~= tostring(title or "") then
+                st.chapter = label
             end
         end
     end
@@ -2573,6 +2605,50 @@ local function remote_series_ratio(e)
     return nil
 end
 
+local function current_reading_chapter_for(e, opts)
+    if not e then return nil end
+    local candidates = {}
+    if reading_session then candidates[#candidates + 1] = reading_session end
+    local ok_saved, saved = pcall(kbsettings.getReadingSession)
+    if ok_saved and type(saved) == "table" and saved ~= reading_session then
+        candidates[#candidates + 1] = saved
+    end
+    local skey = kbpages.seriesKeyFor(e, opts)
+    local eid = extract_series_id(e)
+    for _idx, sess in ipairs(candidates) do
+        if type(sess) == "table" then
+            local sess_key = kbpages.normalizeSeriesKey(sess.series_key)
+            local match = false
+            if skey and sess_key and skey == sess_key then
+                match = true
+            elseif eid and sess.series_id and tostring(eid) == tostring(sess.series_id) then
+                match = true
+            elseif (not skey or not sess_key) and e.text and sess.series_title
+                    and tostring(e.text) == tostring(sess.series_title) then
+                match = true
+            end
+            if match then
+                local raw = sess.label
+                if type(raw) ~= "string" or raw == "" then
+                    raw = sess.book and (sess.book.text or sess.book.title) or nil
+                end
+                if type(raw) == "string" and raw ~= "" then
+                    raw = chapter_display_title(sess.series_title, raw)
+                    raw = tostring(raw):gsub("^%s+", ""):gsub("%s+$", "")
+                else
+                    raw = nil
+                end
+                if (not raw or raw == "") and tonumber(sess.index) then
+                    raw = T(_("第 %1 话"), tostring(tonumber(sess.index)))
+                end
+                raw = normalize_chapter_label(raw)
+                if raw then return raw end
+            end
+        end
+    end
+    return nil
+end
+
 -- 给系列条目补充排序/进度展示所需的派生字段（同时刷新 local_count）
 function kbpages.decorateSeriesEntry(e, opts)
     if not e or e.kind ~= "series" then return e end
@@ -2584,6 +2660,11 @@ function kbpages.decorateSeriesEntry(e, opts)
     local p = remote_series_ratio(e)
     if st.progress and (not p or st.progress > p) then p = st.progress end
     e._read_ratio = (p and p >= 0.005) and p or nil
+    if e._read_ratio then
+        e._read_chapter = current_reading_chapter_for(e, opts) or st.chapter
+    else
+        e._read_chapter = nil
+    end
     e._progress = p or 0
     e._read_ts = math.max(parse_iso_time(e.latest_read), st.read_at or 0)
     e._added_ts = parse_iso_time(e.created)
@@ -2616,13 +2697,26 @@ function kbpages.decorateBookEntry(e)
     return e
 end
 
--- 供网格/列表刷新时按需读取最新进度（只计算比例）
-function kbpages.seriesReadRatio(e, opts)
-    if not e then return nil end
+-- 供网格/列表刷新时按需读取最新进度：返回 ratio, 当前读到的话/卷标题（无会话或本地记录时为 nil）
+function kbpages.seriesReadInfo(e, opts)
+    if not e then return nil, nil end
     local p = remote_series_ratio(e)
     local st = kbpages.localSeriesStats(e.text, kbpages.seriesKeyFor(e), opts)
     if st.progress and (not p or st.progress > p) then p = st.progress end
-    return (p and p >= 0.005) and p or nil
+    local ratio = (p and p >= 0.005) and p or nil
+    if not ratio then return nil, nil end
+    local chapter = current_reading_chapter_for(e, opts) or st.chapter
+    return ratio, chapter
+end
+
+function kbpages.seriesReadRatio(e, opts)
+    local ratio = kbpages.seriesReadInfo(e, opts)
+    return ratio
+end
+
+function kbpages.seriesReadChapter(e, opts)
+    local _ratio, chapter = kbpages.seriesReadInfo(e, opts)
+    return chapter
 end
 
 function kbpages.bookReadRatio(e)
@@ -3096,7 +3190,7 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
             })
         end,
         read_progress_cb = function(entry)
-            return kbpages.seriesReadRatio(entry, {
+            return kbpages.seriesReadInfo(entry, {
                 get_items = function() return grid and grid.items end,
             })
         end,
@@ -5007,7 +5101,7 @@ function kbpages.showHome(plugin, opts)
                 return kbpages.localCount(entry.text, kbpages.seriesKeyFor(entry), home_stat_opts())
             end,
             read_progress_cb = function(entry)
-                return kbpages.seriesReadRatio(entry, home_stat_opts())
+                return kbpages.seriesReadInfo(entry, home_stat_opts())
             end,
             is_selectable_cb = function(entry) return entry and entry.kind == "series" end,
             download_candidate_cb = function(entry) return entry and entry.kind == "series" end,
@@ -5722,7 +5816,7 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                 })
             end,
             read_progress_cb = function(entry)
-                return kbpages.seriesReadRatio(entry, {
+                return kbpages.seriesReadInfo(entry, {
                     get_items = function() return grid and grid.items end,
                 })
             end,
