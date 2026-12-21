@@ -1221,11 +1221,10 @@ function KbScrollGrid:init()
     self._orig_subtitle = self.subtitle
     -- B-05：本地过滤框（按名称纯本地筛选当前已加载列表，不联网、不落盘）
     self._local_filter_on = self.enable_local_filter and true or false
-    -- 工具栏是否显示「在线搜索」胶囊：设置页开关（默认关）或页面强制显示（搜索结果页）
-    self._toolbar_search_on = self.force_search_chip and true or kbsettings.getToolbarSearch()
-    -- 工具栏是否显示「本地过滤」胶囊：设置页开关（默认关）；force_filter_chip / force_search_chip 强制显示
-    -- （没有左上菜单的子页必须留入口，不能只靠设置开关）
-    self._toolbar_filter_on = (self.force_filter_chip or self.force_search_chip) and true or kbsettings.getToolbarSearch()
+    -- 工具栏是否显示「在线搜索 / 本地过滤」胶囊：所有书架页统一遵循设置页开关（默认开），
+    -- 不再按页面强制显示，避免首页与资料库 / 搜索等子页按钮不一致。
+    self._toolbar_search_on = kbsettings.getToolbarSearch()
+    self._toolbar_filter_on = kbsettings.getToolbarSearch()
     self.local_filter = nil
     self._filter_source_items = nil
 
@@ -1437,8 +1436,8 @@ end
 
 -- 设置页「工具栏显示搜索与过滤」开关变更后，即时刷新已打开页面的工具栏（不重建单元格）
 function KbScrollGrid:onToolbarSearchChanged()
-    self._toolbar_search_on = self.force_search_chip and true or kbsettings.getToolbarSearch()
-    self._toolbar_filter_on = (self.force_filter_chip or self.force_search_chip) and true or kbsettings.getToolbarSearch()
+    self._toolbar_search_on = kbsettings.getToolbarSearch()
+    self._toolbar_filter_on = kbsettings.getToolbarSearch()
     self.has_toolbar = self:_computeHasToolbar()
     if not self.has_toolbar and not self.selection_mode then
         -- 开关关掉后没有任何胶囊可画：撤掉工具栏行，避免空工具栏

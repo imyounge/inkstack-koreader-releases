@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261222"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 511056
+local PLUGIN_VERSION_CODE = 511085
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -136,6 +136,17 @@ local function top_widget_is_kavita_bookshelf()
     return top and top.name == "kavita_scroll_grid" or false
 end
 
+-- 启动延迟回调执行时确认当前 FileManager 仍是本插件所属且未在退出/关闭中，
+-- 避免用户已点退出 KOReader 后，延迟到时又把墨栈书架页打开在空窗口栈上阻止退出。
+local function startup_bookshelf_allowed(plugin)
+    if not plugin or not plugin.ui or plugin.ui.document then return false end
+    local ok_fm, FM = pcall(require, "apps/filemanager/filemanager")
+    local fm = ok_fm and FM and FM.instance
+    if not fm or fm ~= plugin.ui then return false end
+    if fm.tearing_down or fm._closing then return false end
+    return true
+end
+
 function KavitaBooks:init()
     logger.info("KavitaBooks: init", self.ui and self.ui.document and "reader" or "filemanager")
     -- 记录 ReaderUI 打开的书文件：用于区分「从 Kavita 打开的书」与用户从别处打开的另一本书
@@ -169,8 +180,9 @@ function KavitaBooks:init()
         -- 首次运行会在那时写入 start_with=homescreen_simpleui 并安装 onShow 补丁。
         UIManager:scheduleIn(0.05, function()
             if not kbsettings.getAutoOpenOnStartup() then return end
-            if not self.ui or self.ui.document then return end
+            if not startup_bookshelf_allowed(self) then return end
             local function open_startup_bookshelf()
+                if not startup_bookshelf_allowed(self) then return end
                 self:showBookshelf()
                 if simpleui_startup_conflict_active() then
                     UIManager:nextTick(function()
@@ -187,7 +199,7 @@ function KavitaBooks:init()
             local stack_has_list = type(UIManager._window_stack) == "table"
             local function wait_for_simpleui(waited)
                 if not kbsettings.getAutoOpenOnStartup() then return end
-                if not self.ui or self.ui.document then return end
+                if not startup_bookshelf_allowed(self) then return end
                 local homeshown = stack_has_list and simpleui_homescreen_on_stack() or false
                 local fallback_ready = (not stack_has_list) and waited >= 0.15 or false
                 if homeshown or fallback_ready or waited >= 1.5 then
@@ -218,6 +230,19 @@ function KavitaBooks:init()
             end)
         end
     end
+end
+
+-- KOReader 标准退出（菜单/手势/设备退出键广播 Exit）：先撤掉墨栈页面、待恢复任务与离开弹窗，
+-- 避免底层 FileManager/ReaderUI 关闭后墨栈窗口仍留在 UIManager 栈里阻止退出。
+function KavitaBooks:onExit()
+    logger.info("KavitaBooks: exit event, closing plugin pages",
+        self.ui and self.ui.document and "reader" or "filemanager")
+    if self._simpleui_conflict_dialog and not self._simpleui_conflict_dialog._closing then
+        pcall(UIManager.close, UIManager, self._simpleui_conflict_dialog)
+    end
+    self._simpleui_conflict_dialog = nil
+    pcall(function() kbpages.prepareForExit() end)
+    return false
 end
 
 function KavitaBooks:showSimpleUIConflictDialog()

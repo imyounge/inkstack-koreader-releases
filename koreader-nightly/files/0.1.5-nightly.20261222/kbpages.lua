@@ -251,6 +251,27 @@ function kbpages.showLeaveDialog()
     return true
 end
 
+-- KOReader 退出（Exit 事件/插件退出钩子）：清掉待恢复任务、离开弹窗、文末弹窗与全部墨栈页面；
+-- 直接 UIManager:close 关闭，不走根页离开守卫，确保退出时窗口栈能真正清空。
+function kbpages.prepareForExit()
+    return_state = nil
+    return_seq = return_seq + 1
+    pending_open = nil
+    pending_open_seq = pending_open_seq + 1
+    if leave_dialog then
+        local d = leave_dialog
+        leave_dialog = nil
+        if d and not d._closing then pcall(UIManager.close, UIManager, d) end
+    end
+    if end_prompt_widget then
+        local w = end_prompt_widget
+        end_prompt_widget = nil
+        end_prompt_actions = nil
+        if w and not w._closing then pcall(UIManager.close, UIManager, w) end
+    end
+    kbpages.closeAll()
+end
+
 local function forget(widget)
     for i = #open_widgets, 1, -1 do
         if open_widgets[i] == widget then
@@ -599,7 +620,6 @@ function kbpages.showLocalFallback(plugin, opts)
         item_table = items,
         view_mode = kbsettings.getViewMode(),
         enable_local_filter = #entries > 0,
-        force_filter_chip = #entries > 0,
         sort_text = (#entries > 0) and kbpages.sort_label(LOCAL_SORTS, sort_mode) or nil,
         sort_cb = (#entries > 0) and function()
             kbpages.showSortDialog(_("本机书籍排序"), LOCAL_SORTS, sort_mode, function(v)
@@ -1144,7 +1164,7 @@ function kbpages.handleDocumentClosed(closed_file)
     st.closed_seq = (st.closed_seq or 0) + 1
     local token = st.closed_seq
     logger.info("KavitaBooks: close document seen, schedule return")
-    local function check(tries)
+    local function check(tries, blocked_waits)
         if return_state ~= st or st.closed_seq ~= token then return end
         local ok_rui, RUI = pcall(require, "apps/reader/readerui")
         if ok_rui and RUI and RUI.instance then
@@ -1156,6 +1176,22 @@ function kbpages.handleDocumentClosed(closed_file)
         local fm = ok_fm and FM and FM.instance
         local fm_plugin = fm and fm.kavitabooks
         if fm_plugin and fm_plugin.ui and not fm_plugin.ui.tearing_down then
+            -- FileManager 上方若有弹窗/菜单（尤其「退出 KOReader?」确认框）先等它处理完：
+            -- 此时把书架页插上去会被随后的「退出」留成孤立顶层页，阻止 UIManager 真正退出。
+            local stack = UIManager._window_stack
+            local top = type(stack) == "table" and stack[#stack] and stack[#stack].widget
+            local blocked = top and top ~= fm_plugin.ui
+                and top.name ~= "homescreen" and top.name ~= "kavita_scroll_grid"
+            if blocked then
+                blocked_waits = (blocked_waits or 0) + 1
+                if blocked_waits <= 600 then
+                    UIManager:scheduleIn(0.15, function() check(tries, blocked_waits) end)
+                else
+                    logger.dbg("KavitaBooks: return postponed (filemanager covered by another window)")
+                    schedule_reading_session_cleanup(closed_file)
+                end
+                return
+            end
             return_state = nil
             if not closed_file or (reading_session and reading_session.path == closed_file) then
                 reading_session = nil
@@ -3162,8 +3198,6 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
         item_table = items,
         view_mode = kbsettings.getViewMode(),
         search_text = _("搜索"),
-        force_search_chip = true,
-        force_filter_chip = true,
         search_cb = function()
             if guardOnlineAction("search") then
                 kbpages.openKavitaSearchDialog(plugin, q, grid)
@@ -3780,7 +3814,6 @@ showGenericFeed = function(plugin, feed_url, opts)
             filter_icon = "appbar.search",
             filter_cb = filter_cb,
             enable_local_filter = true,
-            force_filter_chip = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -4424,7 +4457,6 @@ showWebdavDir = function(plugin, relpath, opts)
             filter_icon = "appbar.navigation",
             filter_cb = function() open_webdav_filter_dialog(plugin, rel, title, filter, grid) end,
             enable_local_filter = true,
-            force_filter_chip = true,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -5784,8 +5816,6 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                     kbpages.openKavitaSearchDialog(plugin)
                 end
             end,
-            force_search_chip = true,
-            force_filter_chip = true,
             enable_local_filter = true,
             sort_text = kbpages.sort_label(sort_options, sort_mode),
             sort_cb = function()
@@ -6658,6 +6688,18 @@ function kbpages.openLocalFile(plugin, path, opts)
             end
         end
         if tries <= 0 then
+            -- 已发出 ShowingReader（FileManager 因打开阅读器而关闭）时，阅读器可能还停在密码/恢复元数据等交互；
+            -- 继续等就绪后再关书架，避免放弃后书架页一直压在 ReaderUI 下面、退出时反而冒出来。
+            local ok_fm, FM = pcall(require, "apps/filemanager/filemanager")
+            local fm = ok_fm and FM and FM.instance
+            if not fm and pending_open then
+                local extended = pending_open.extended_wait or 0
+                if extended < 240 then -- 最多再等约 60 秒
+                    pending_open.extended_wait = extended + 1
+                    UIManager:scheduleIn(0.25, function() close_pages_when_reader_ready(0) end)
+                    return
+                end
+            end
             abort_open("reader did not appear")
             return
         end
