@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261222"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 511095
+local PLUGIN_VERSION_CODE = 511098
 
 local TAB_ICON_NAME = "kavita_bookshelf"
 
@@ -136,20 +136,6 @@ local function top_widget_is_kavita_bookshelf()
     return top and top.name == "kavita_scroll_grid" or false
 end
 
--- SimpleUI 是否已启用。本插件 init 早于 simpleui init，不能只看 package.loaded；
--- FileManager:init 已调用 PluginLoader:loadPlugins()，此时 enabled_plugins 已就绪。
-local function simpleui_plugin_available()
-    if package.loaded["infra/sui_config"] then return true end
-    local ok, PluginLoader = pcall(require, "pluginloader")
-    local enabled = ok and PluginLoader and PluginLoader.enabled_plugins
-    if type(enabled) == "table" then
-        for _, mod in ipairs(enabled) do
-            if mod and mod.name == "simpleui" then return true end
-        end
-    end
-    return false
-end
-
 -- 启动延迟回调执行时确认当前 FileManager 仍是本插件所属且未在退出/关闭中，
 -- 避免用户已点退出 KOReader 后，延迟到时又把墨栈书架页打开在空窗口栈上阻止退出。
 local function startup_bookshelf_allowed(plugin)
@@ -226,15 +212,10 @@ function KavitaBooks:init()
             end
             wait_for_simpleui(0)
         end
-        if simpleui_startup_conflict_active() or simpleui_plugin_available() then
-            -- SimpleUI 在本插件 init 之后才初始化，首次运行会在那时写入
-            -- start_with=homescreen_simpleui 并安装 onShow 补丁，需延后一拍观察冲突。
-            UIManager:scheduleIn(0.05, startup_open_bookshelf)
-        else
-            -- 未安装 SimpleUI：在下一个 UI tick、首帧绘制之前打开书架，
-            -- 避免先画出 KOReader 文件管理器再跳插件造成闪屏。
-            UIManager:nextTick(startup_open_bookshelf)
-        end
+        -- 下一个 UI tick 执行时所有插件（含排在本插件之后初始化的 SimpleUI）已 init 完，
+        -- 此时才能按「是否真的存在启动主页冲突」判断，而不是按 SimpleUI 是否安装：
+        -- 无冲突直接在首帧绘制前打开墨栈；有冲突才进入等待 SimpleUI 主页入栈的协调流程。
+        UIManager:nextTick(startup_open_bookshelf)
     end
     -- 开发/自动化测试用：设置 KAVITA_DEV_AUTOSHOW=1 启动后自动打开书架（每个进程只触发一次，
     -- 避免打开书籍退出后 FileManager 重新初始化时再次触发测试序列）
