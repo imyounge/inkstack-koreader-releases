@@ -3043,11 +3043,9 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
             kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
             reopen_results()
         end,
-        title_bar_left_icon = "back.top",
-        left_button_cb = function(g)
-            forget(g)
-            UIManager:close(g)
-        end,
+        title_bar_left_icon = "appbar.menu",
+        title_bar_right_icon = "back.top",
+        left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
         close_cb = function(g) forget(g) end,
         meta_text_cb = function(e)
             if e.author and e.author ~= "" then return e.author end
@@ -3656,11 +3654,9 @@ showGenericFeed = function(plugin, feed_url, opts)
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
                 reopen_feed()
             end,
-            title_bar_left_icon = "back.top",
-            left_button_cb = function(g)
-                forget(g)
-                UIManager:close(g)
-            end,
+            title_bar_left_icon = "appbar.menu",
+            title_bar_right_icon = "back.top",
+            left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
             close_cb = function(g) forget(g) end,
             meta_text_cb = function(e)
                 if e.kind == "book" then return e.author or kbgopds.UNKNOWN_AUTHOR end
@@ -3699,11 +3695,19 @@ showGenericFeed = function(plugin, feed_url, opts)
 end
 kbpages.showGenericFeed = showGenericFeed
 
+-- 书源功能菜单按钮：当前视图不支持本地过滤（如系列卷册列表）时隐藏「过滤当前列表…」，避免点击无响应
+local function source_menu_buttons(rows, grid)
+    if grid and grid.openLocalFilterDialog then return rows end
+    for i = #rows, 1, -1 do
+        local row = rows[i]
+        if row[1] and row[1].text == _("过滤当前列表…") then table.remove(rows, i) end
+    end
+    return rows
+end
+
 function kbpages.showGenericHomeMenu(plugin, grid)
     local dialog
-    dialog = ButtonDialog:new{
-        title = T(_("%1 · 数据源：通用 OPDS"), kbsettings.getShelfName()),
-        buttons = {
+    local buttons = source_menu_buttons({
             {
                 {
                     text = _("刷新书架"),
@@ -3771,7 +3775,10 @@ function kbpages.showGenericHomeMenu(plugin, grid)
                     callback = function() UIManager:close(dialog) end,
                 },
             },
-        },
+        }, grid)
+    dialog = ButtonDialog:new{
+        title = T(_("%1 · 数据源：通用 OPDS"), kbsettings.getShelfName()),
+        buttons = buttons,
     }
     UIManager:show(dialog)
 end
@@ -4290,11 +4297,9 @@ showWebdavDir = function(plugin, relpath, opts)
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
                 reopen_dir()
             end,
-            title_bar_left_icon = "back.top",
-            left_button_cb = function(g)
-                forget(g)
-                UIManager:close(g)
-            end,
+            title_bar_left_icon = "appbar.menu",
+            title_bar_right_icon = "back.top",
+            left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
             close_cb = function(g) forget(g) end,
             meta_text_cb = function(e)
                 if e.kind == "nav" then return _("目录") end
@@ -4392,9 +4397,7 @@ end
 
 function kbpages.showWebdavHomeMenu(plugin, grid)
     local dialog
-    dialog = ButtonDialog:new{
-        title = T(_("%1 · 数据源：WebDAV"), kbsettings.getShelfName()),
-        buttons = {
+    local buttons = source_menu_buttons({
             {
                 {
                     text = _("刷新书架"),
@@ -4462,7 +4465,10 @@ function kbpages.showWebdavHomeMenu(plugin, grid)
                     callback = function() UIManager:close(dialog) end,
                 },
             },
-        },
+        }, grid)
+    dialog = ButtonDialog:new{
+        title = T(_("%1 · 数据源：WebDAV"), kbsettings.getShelfName()),
+        buttons = buttons,
     }
     UIManager:show(dialog)
 end
@@ -4799,12 +4805,10 @@ showCloudImport = function(plugin, opts)
             meta_text_cb = function(e) return e.meta_text or "" end,
             item_select_cb = function(g, entry) open_cloud_book(plugin, g, entry) end,
             item_hold_cb = function(g, entry) show_cloud_summary(entry) end,
-            -- 左上角显式返回键（默认汉堡图标无回调＝死按钮）：先 forget 再关闭本页
-            title_bar_left_icon = "back.top",
-            left_button_cb = function(g)
-                forget(g)
-                UIManager:close(g)
-            end,
+            -- 子页统一：左上 ☰ 打开当前书源功能菜单，右上返回箭头关闭本页回上一级
+            title_bar_left_icon = "appbar.menu",
+            title_bar_right_icon = "back.top",
+            left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
@@ -4822,6 +4826,18 @@ showCloudImport = function(plugin, opts)
     end)
 end
 kbpages.showCloudImport = showCloudImport
+
+-- 子页左上角目录/菜单按钮（☰）：打开当前书源的功能菜单，与各书源首页左上角菜单一致。
+-- 右侧返回箭头（back.top）负责关闭当前页回上一级，两者职责不再重复。
+function kbpages.openSourceMenu(plugin, grid)
+    local src = kbsettings.getBookSourceType()
+    if src == "opds" then
+        return kbpages.showGenericHomeMenu(plugin, grid)
+    elseif src == "webdav" then
+        return kbpages.showWebdavHomeMenu(plugin, grid)
+    end
+    return kbpages.showHomeMenu(plugin, grid)
+end
 
 function kbpages.showHome(plugin, opts)
     opts = opts or {}
@@ -5280,6 +5296,7 @@ function kbpages.showStats(plugin, on_back)
         item_table = entries,
         view_mode = "grid",
         hide_bottom_status = true,
+        title_bar_right_icon = "back.top",
         left_button_cb = function(g)
             kbpages.showStatsMenu(plugin, g, on_back)
         end,
@@ -5382,9 +5399,7 @@ end
 function kbpages.showHomeMenu(plugin, grid)
     local dialog
     local src = kbpages._home_cache and kbpages._home_cache.source or kbapi.mode_name()
-    dialog = ButtonDialog:new{
-        title = T(_("%1 · 数据源：%2"), kbsettings.getShelfName(), src),
-        buttons = {
+    local buttons = source_menu_buttons({
             {
                 {
                     text = _("刷新书架"),
@@ -5461,7 +5476,10 @@ function kbpages.showHomeMenu(plugin, grid)
                     callback = function() UIManager:close(dialog) end,
                 },
             },
-        },
+        }, grid)
+    dialog = ButtonDialog:new{
+        title = T(_("%1 · 数据源：%2"), kbsettings.getShelfName(), src),
+        buttons = buttons,
     }
     UIManager:show(dialog)
 end
@@ -5653,11 +5671,9 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
                 reopen(true)
             end,
-            title_bar_left_icon = "back.top",
-            left_button_cb = function(g)
-                forget(grid)
-                UIManager:close(g or grid)
-            end,
+            title_bar_left_icon = "appbar.menu",
+            title_bar_right_icon = "back.top",
+            left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
             close_cb = function(g) forget(g) end,
             local_count_cb = function(entry)
                 return kbpages.localCount(entry.text, kbpages.seriesKeyFor(entry), {
@@ -6078,7 +6094,8 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
             is_popout = false,
             is_borderless = true,
             title_bar_fm_style = true,
-            title_bar_left_icon = "back.top",
+            title_bar_left_icon = "appbar.menu",
+            title_bar_right_icon = "back.top",
             cover_mode = true,
             sort_text = kbpages.sort_label(sort_options, sort_mode),
             sort_cb = sort_cb,
@@ -6123,8 +6140,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                 menu:setSelectionMode(false)
                 return
             end
-            forget(menu)
-            UIManager:close(menu)
+            kbpages.openSourceMenu(plugin, menu)
         end
         menu.onMenuHold = function(m, item)
             return show_volume_hold_menu(m, item, true)
@@ -6200,10 +6216,9 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         item_hold_cb = function(g, item)
             show_volume_hold_menu(g, item, false)
         end,
-        left_button_cb = function(g)
-            forget(g)
-            UIManager:close(g)
-        end,
+        title_bar_left_icon = "appbar.menu",
+        title_bar_right_icon = "back.top",
+        left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
         close_cb = function(g) forget(g) end,
     }
     page = grid

@@ -1081,7 +1081,9 @@ end
 ------------------------------------------------------------------------
 local KbScrollGrid = InputContainer:extend{
     name = "kavita_scroll_grid",
+    -- 左上角默认是功能菜单（☰）；子页可传 title_bar_right_icon 覆盖右上角图标（默认 close ×，子页用 back.top 返回）
     title_bar_left_icon = "appbar.menu",
+    title_bar_right_icon = "close",
     nb_cols_portrait = 3,
     nb_cols_landscape = 5,
 }
@@ -1210,7 +1212,7 @@ function KbScrollGrid:init()
     self._filter_source_items = nil
 
     -- 标题栏
-    self.title_bar = TitleBar:new{
+    local title_bar_opts = {
         width = self.dimen.w,
         fullscreen = "true",
         align = "center",
@@ -1224,9 +1226,16 @@ function KbScrollGrid:init()
         left_icon_size_ratio = 1,
         left_icon_tap_callback = function() self:onLeftButtonTap() end,
         right_icon_size_ratio = 1,
-        close_callback = function() self:onClose() end,
         show_parent = self.show_parent or self,
     }
+    if (self.title_bar_right_icon or "close") == "close" then
+        title_bar_opts.close_callback = function() self:onClose() end
+    else
+        title_bar_opts.right_icon = self.title_bar_right_icon
+        title_bar_opts.right_icon_tap_callback = function() self:onBack() end
+        title_bar_opts.right_icon_allow_flash = false
+    end
+    self.title_bar = TitleBar:new(title_bar_opts)
     self.tb_h = self.title_bar:getHeight()
     self.has_toolbar = self:_computeHasToolbar()
     if self.has_toolbar then
@@ -2854,6 +2863,38 @@ function KbListMenu:init()
     self.cover_queue = {}
     self._cover_timer = nil
     self.is_enable_shortcut = false
+    -- 子页列表视图标题栏：需要右侧返回图标时自建 TitleBar（Menu 默认标题栏固定为 × 关闭）
+    if self.title_bar_right_icon and not self.no_title then
+        if self.subtitle == nil and (self.show_path or self.title_bar_fm_style) then
+            self.subtitle = ""
+        end
+        self.custom_title_bar = TitleBar:new{
+            width = self.width or Screen:getWidth(),
+            fullscreen = "true",
+            align = "center",
+            with_bottom_line = self.with_bottom_line,
+            bottom_line_color = self.bottom_line_color,
+            bottom_line_h_padding = self.bottom_line_h_padding,
+            title = self.title,
+            title_face = self.title_face,
+            title_multilines = self.title_multilines,
+            title_shrink_font_to_fit = self.title_shrink_font_to_fit,
+            subtitle = self.subtitle,
+            subtitle_truncate_left = self.show_path,
+            subtitle_fullwidth = self.show_path,
+            title_top_padding = self.title_bar_fm_style and Screen:scaleBySize(6),
+            button_padding = self.title_bar_fm_style and Screen:scaleBySize(5),
+            left_icon = self.title_bar_left_icon or "appbar.menu",
+            left_icon_size_ratio = self.title_bar_fm_style and 1,
+            left_icon_tap_callback = function() self:onLeftButtonTap() end,
+            left_icon_hold_callback = function() self:onLeftButtonHold() end,
+            right_icon = self.title_bar_right_icon,
+            right_icon_size_ratio = self.title_bar_fm_style and 1,
+            right_icon_tap_callback = function() self:onClose() end,
+            right_icon_allow_flash = false,
+            show_parent = self.show_parent or self,
+        }
+    end
     Menu.init(self)
     -- 选择模式下点列表区域空白处退出选择模式（行 / 工具栏胶囊 / 底栏按钮会先消费点击）；
     -- 范围限定在列表区域（item_group），工具栏与底栏不在范围内
