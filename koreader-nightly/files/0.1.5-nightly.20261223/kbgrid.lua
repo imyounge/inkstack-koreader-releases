@@ -174,39 +174,28 @@ end
 
 ------------------------------------------------------------------------
 -- 圆形勾选框（网格封面 / 卷册列表共用）：选中 = 黑底白勾，未选 = 白底黑边
+-- 勾选框直径：网格 / KbScrollGrid 列表视图 / KbListMenu 三条路径同一口径，固定 ≥22dp
 ------------------------------------------------------------------------
+local function check_diameter()
+    return px(22)
+end
+
 local function make_check_widget(selected, d)
     if selected then
-        -- 选中：黑底白勾 + 白色内圈 + 1px 黑色外描边（深色与纯白封面上都清晰可见）
-        local outer_b = 1
-        local inner_d = math.max(8, d - outer_b * 2)
-        local border = math.max(1, math.floor(inner_d * 0.07))
-        local inner = math.max(6, inner_d - border * 2)
-        local icon_d = math.max(8, math.floor(inner * 0.68))
-        local content = CenterContainer:new{
-            dimen = Geom:new{ x = 0, y = 0, w = inner, h = inner },
-            IconWidget:new{ icon = "check", width = icon_d, height = icon_d, invert = true, alpha = true },
-        }
-        local core = FrameContainer:new{
-            bordersize = border,
+        -- 选中：单层实心黑圆（外径 d，与未选圆外径一致）+ 居中白色粗勾；无白圈 / 外描边 / 多层同心圆
+        local icon_d = math.max(8, math.floor(d * 0.74))
+        return FrameContainer:new{
+            bordersize = 0,
             margin = 0, padding = 0,
             background = Blitbuffer.COLOR_BLACK,
-            color = Blitbuffer.COLOR_WHITE,
-            radius = math.floor(inner_d / 2),
+            radius = math.floor(d / 2),
             CenterContainer:new{
-                dimen = Geom:new{ x = 0, y = 0, w = inner, h = inner },
-                content,
+                dimen = Geom:new{ x = 0, y = 0, w = d, h = d },
+                IconWidget:new{ icon = "check", width = icon_d, height = icon_d, invert = true, alpha = true },
             },
         }
-        return FrameContainer:new{
-            bordersize = outer_b,
-            margin = 0, padding = 0,
-            background = Blitbuffer.COLOR_WHITE,
-            color = Blitbuffer.COLOR_BLACK,
-            radius = math.floor(d / 2),
-            core,
-        }
     end
+    -- 未选：白底黑边空心圆（外径 d）
     local border = math.max(1, math.floor(d * 0.07))
     local inner = math.max(6, d - border * 2)
     return FrameContainer:new{
@@ -448,27 +437,15 @@ function KbCell:buildBadge(count)
 end
 
 function KbCell:buildCheckbox(selected)
-    local fs = self.menu.title_font_size or 18
-    local d = math.max(px(22), px(math.floor(fs * 1.25)))
-    -- 列表模式：行首勾选框列宽与文字区收窄量保持一致（menu.check_d）
-    if self.menu.view_mode == "list" and self.menu.check_d then
-        d = self.menu.check_d
-    end
-    return make_check_widget(selected, d)
+    return make_check_widget(selected, check_diameter())
 end
 
-function KbCell:buildProgressWidget(info)
+function KbCell:buildProgressWidget(info, bar_only)
     info = info or self.progress_info or {}
-    local fs = math.max(11, math.floor((self.menu.title_font_size or 18) * 0.72))
-    -- 通栏贴底：白块宽度 = 封面内宽（bar_w + 左右 padding = inner_cover_w），不再比封面窄、不留缝
     local pad = px(3)
+    -- 通栏贴底：白块宽度 = 封面内宽（bar_w + 左右 padding = inner_cover_w），不再比封面窄、不留缝
     local bar_w = math.max(20, self.inner_cover_w - 2 * pad)
     local bar_h = math.max(4, px(4))
-    local label = TextWidget:new{
-        text = truncate_to_width(info.text or "", fs, bar_w, true),
-        face = Font:getFace("cfont", fs),
-        bold = true,
-    }
     local bar = ProgressWidget:new{
         width = bar_w, height = bar_h,
         margin_h = 1, margin_v = 1, radius = math.floor(bar_h / 2), bordersize = 1,
@@ -477,12 +454,21 @@ function KbCell:buildProgressWidget(info)
         fillcolor = Blitbuffer.COLOR_BLACK,
         percentage = info.ratio or 0,
     }
-    local vg = VerticalGroup:new{ align = "center", label, VerticalSpan:new{ width = px(2) }, bar }
+    local content = bar
+    if not bar_only then
+        local fs = math.max(11, math.floor((self.menu.title_font_size or 18) * 0.72))
+        local label = TextWidget:new{
+            text = truncate_to_width(info.text or "", fs, bar_w, true),
+            face = Font:getFace("cfont", fs),
+            bold = true,
+        }
+        content = VerticalGroup:new{ align = "center", label, VerticalSpan:new{ width = px(2) }, bar }
+    end
     return FrameContainer:new{
         bordersize = 0, margin = 0,
         padding_top = pad, padding_bottom = pad, padding_left = pad, padding_right = pad,
         background = Blitbuffer.COLOR_WHITE,
-        vg,
+        content,
     }
 end
 
@@ -613,12 +599,12 @@ function KbCell:refreshOverlays()
     local items = {
         { widget = self.base_cover, ax = "center", ay = "center" },
     }
-    -- 下载进度优先显示；空闲时仅网格模式在封面底部展示阅读进度（列表模式用文字区的进度条）
+    -- 下载进度优先显示（叠层可带文字）；空闲时仅网格模式在封面底部展示阅读进度纯细条（列表模式用文字区的进度条 + 文字）
     -- 白底黑字，墨水屏安全，不用渐变蒙层
     if self.progress_info then
         items[#items + 1] = { widget = self:buildProgressWidget(self.progress_info), ax = "center", ay = "bottom", dy = 0 }
     elseif self.read_info and self.menu.view_mode ~= "list" then
-        items[#items + 1] = { widget = self:buildProgressWidget(self.read_info), ax = "center", ay = "bottom", dy = 0 }
+        items[#items + 1] = { widget = self:buildProgressWidget(self.read_info, true), ax = "center", ay = "bottom", dy = 0 }
     end
     local count = self.entry.local_count or 0
     if (self.entry.kind == "series" or self.entry.kind == "book")
@@ -843,20 +829,6 @@ local function build_kavita_toolbar(width, opts)
         end
         return KbFilterChip:new(cfg)
     end
-    if opts.selection_mode then
-        local row_h = (opts.row_h or (min_h + pad_v * 2))
-        local hint = CenterContainer:new{
-            dimen = Geom:new{ x = 0, y = 0, w = width, h = row_h },
-            TextWidget:new{
-                text = _("点按条目多选 · 点空白处退出"),
-                face = Font:getFace("cfont", 13),
-                bold = false,
-                fgcolor = Blitbuffer.COLOR_DARK_GRAY,
-            },
-        }
-        local vg = VerticalGroup:new{ hint, make_line(width, Blitbuffer.COLOR_GRAY_D) }
-        return vg, row_h, line_h
-    end
     local function build_row(compact, filter_text, sort_text)
         local left, right = {}, {}
         if filter_text and filter_text ~= "" and opts.filter_cb then
@@ -882,11 +854,14 @@ local function build_kavita_toolbar(width, opts)
             left[#left + 1] = make_chip(compact and "" or (opts.local_filter_text or _("本地过滤")), false, opts.local_filter_cb, "edit", filter_extra)
         end
         if opts.view_cb then
-            -- 图标显示「目标视图」：当前列表时提示切到网格（column.three），当前网格时提示切到列表（column.one）
-            local view_icon = (opts.view_mode == "list") and "column.three" or "column.one"
+            -- 图标显示「当前视图」：网格用 column.three，列表用 column.one
+            local view_icon = (opts.view_mode == "list") and "column.one" or "column.three"
             right[#right + 1] = make_chip(compact and "" or (opts.view_text or ""), false, opts.view_cb, view_icon)
         end
-        if opts.select_cb then
+        if opts.selection_mode then
+            -- 多选模式：原位胶囊变为「退出多选」（× 图标），点击退出多选
+            right[#right + 1] = make_chip(compact and "" or _("退出多选"), false, opts.exit_cb, "close")
+        elseif opts.select_cb then
             right[#right + 1] = make_chip(compact and "" or _("多选"), false, opts.select_cb, "check")
         end
         local wl, wr = 0, 0
@@ -1185,7 +1160,7 @@ function KbScrollGrid:init()
         self.list_meta_h = math.ceil(text_height(self.list_meta_fs) * 1.12)
         self.gap_title = px(2)
         -- 行首勾选框列（仅选择模式占位）：宽度与 KbCell:buildCheckbox 一致，文字区相应收窄
-        self.check_d = math.max(px(22), px(math.floor(self.title_font_size * 1.25)))
+        self.check_d = check_diameter()
         self.check_gap = px(9)
         self.list_text_w_full = self.layout_w - 2 * self.item_margin - 2 * self.list_pad_h - self.cover_width - self.list_gap
         self.list_text_w = self.list_text_w_full
@@ -1284,12 +1259,8 @@ function KbScrollGrid:init()
         grid = self,
     }
     self.scroll[1] = self.item_group
-    -- 选择模式下点滚动区空白处（子控件都没消费）退出选择模式；工具栏 / 底栏不在范围内
     -- 硬件翻页键（LPgFwd / RPgFwd / LPgBack / RPgBack）与物理返回键（优先退出多选）
     self.ges_events = self.ges_events or {}
-    self.ges_events.TapBlank = {
-        GestureRange:new{ ges = "tap", range = function() return self.scroll and self.scroll.dimen end },
-    }
     self.key_events = self.key_events or {}
     self.key_events.PageForward = { { "LPgFwd" }, { "RPgFwd" } }
     self.key_events.PageBack = { { "LPgBack" }, { "RPgBack" } }
@@ -1375,7 +1346,7 @@ function KbScrollGrid:_computeHasToolbar()
 end
 
 function KbScrollGrid:_buildToolbar()
-    -- 选择模式仍要显示「点按选择 · 点空白处退出」提示，其余情况没有胶囊就不画工具栏行
+    -- 选择模式仍要渲染工具栏（保留其它胶囊，右侧为「退出多选」出口）；其余情况没有胶囊就不画工具栏行
     if not self.has_toolbar and not self.selection_mode then
         return VerticalSpan:new{ width = 0 }, 0
     end
@@ -1396,6 +1367,7 @@ function KbScrollGrid:_buildToolbar()
         view_cb = self.view_cb and function() self.view_cb(self) end or nil,
         view_mode = self.view_mode,
         select_cb = self.is_selectable_cb and function() self:setSelectionMode(true) end or nil,
+        exit_cb = self.is_selectable_cb and function() self:setSelectionMode(false) end or nil,
         selection_mode = self.selection_mode,
         row_h = self.toolbar_row_h,
     })
@@ -1623,30 +1595,6 @@ function KbScrollGrid:downloadSelected()
     if self.download_local_cb then
         self.download_local_cb(self, entries)
     end
-end
-
--- 选择模式下点滚动区空白处退出选择模式（单元格 / 工具栏胶囊 / 底栏按钮会先消费点击）
--- 已选中条目时收紧误触：仅点在末行下方大空白区才退出选择模式，避免 7dp 缝隙误点清空全部已选。
-function KbScrollGrid:onTapBlank(arg, ges)
-    if not self.selection_mode then return false end
-    if (self.selected_count or 0) > 0 then
-        local pos = ges and ges.pos
-        local sc = self.scroll
-        if not (pos and pos.y and sc and sc.dimen) then
-            return true
-        end
-        local tap_y = pos.y - (sc.dimen.y or 0) + (sc._scroll_offset_y or 0)
-        local content_bottom = self.rows_height or 0
-        local last_rb = self.row_bounds and self.row_bounds[#self.row_bounds]
-        if last_rb and last_rb.content_bottom then
-            content_bottom = last_rb.content_bottom
-        end
-        if tap_y <= content_bottom + (self.item_margin or px(7)) then
-            return true
-        end
-    end
-    self:setSelectionMode(false)
-    return true
 end
 
 function KbScrollGrid:_scrollByPage(dir)
@@ -2924,12 +2872,7 @@ function KbListMenu:init()
         }
     end
     Menu.init(self)
-    -- 选择模式下点列表区域空白处退出选择模式（行 / 工具栏胶囊 / 底栏按钮会先消费点击）；
-    -- 范围限定在列表区域（item_group），工具栏与底栏不在范围内
     self.ges_events = self.ges_events or {}
-    self.ges_events.TapBlank = {
-        GestureRange:new{ ges = "tap", range = function() return self.item_group and self.item_group.dimen or self.dimen end },
-    }
     self.toolbar_enabled = (self.sort_text or self.view_text or self.filter_text) and true or false
     if self.toolbar_enabled then
         self.fs_toolbar = 15
@@ -2957,6 +2900,7 @@ function KbListMenu:_buildListToolbar()
         view_cb = self.view_cb and function() self.view_cb(self) end or nil,
         view_mode = "list",
         select_cb = function() self:setSelectionMode(true) end,
+        exit_cb = function() self:setSelectionMode(false) end,
         selection_mode = self.selection_mode,
         row_h = self.toolbar_row_h,
     })
@@ -2977,25 +2921,6 @@ function KbListMenu:isSelectionMode()
     return self.selection_mode and true or false
 end
 
--- 选择模式下点列表区域空白处退出选择模式；非选择模式不消费点击
--- 已选中条目时收紧误触：仅点在末行下方大空白区才退出选择模式
-function KbListMenu:onTapBlank(arg, ges)
-    if not self.selection_mode then return false end
-    if (self.sel_count or 0) > 0 then
-        local pos = ges and ges.pos
-        if not (pos and pos.y and self.item_group and #self.item_group > 0) then
-            return true
-        end
-        local last = self.item_group[#self.item_group]
-        local d = last and last.dimen
-        if not (d and d.y and d.h and pos.y > d.y + d.h + px(6)) then
-            return true
-        end
-    end
-    self:setSelectionMode(false)
-    return true
-end
-
 function KbListMenu:onClose()
     if self.selection_mode then
         self:setSelectionMode(false)
@@ -3007,7 +2932,7 @@ end
 -- 局部更新单个条目的勾选框（避免 200+ 行全量重建控件）
 function KbListMenu:_updateItemCheck(item)
     if not item or not item.state or not item._check_slot then return false end
-    local d = item._check_d or self._check_d or math.max(px(22), px(math.max(20, math.floor(self.font_size or 18))))
+    local d = item._check_d or self._check_d or check_diameter()
     local selected = self.sel_selected and self.sel_selected[item] and true or false
     if item._check_selected == selected then return true end
     item._check_selected = selected
@@ -3033,7 +2958,7 @@ end
 
 function KbListMenu:_applySelectionState()
     local fs = self.font_size or 18
-    local d = math.max(px(22), px(math.max(20, math.floor(fs))))
+    local d = check_diameter()
     self._check_d = d
     local pad = px(7)
     local gap = px(9)

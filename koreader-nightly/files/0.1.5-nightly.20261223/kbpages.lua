@@ -3245,8 +3245,8 @@ function kbpages.sort_label(options, value)
 end
 
 function kbpages.view_label()
-    -- 文案显示目标态，与工具栏「目标视图」图标一致
-    return kbsettings.getViewMode() == "list" and ("→ " .. _("网格")) or ("→ " .. _("列表"))
+    -- 文案显示当前视图（网格 / 列表），工具栏图标与之对应
+    return kbsettings.getViewMode() == "list" and _("列表") or _("网格")
 end
 
 function kbpages.showSortDialog(title, options, current, on_select, note)
@@ -6454,86 +6454,11 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         end
     end
 
-    -- 在读卷册（继续阅读）与全部未下载卷册：用于顶部快捷入口
-    local continue_entry
-    for _, e in ipairs(entries) do
-        if e.kind == "book" and e.book and e.book.is_continue then continue_entry = e break end
-    end
-    local download_all = {}
-    for _, e in ipairs(entries) do
-        if e.kind == "book" and not kbpages.isValidLocalFile(e.local_path) then
-            download_all[#download_all + 1] = e
-        end
-    end
-    -- 前向声明：顶部按钮/空态行回调在控件与 reopen 定义前构造，统一捕获这些 upvalue
+    -- 前向声明：空态行回调在控件与 reopen 定义前构造，统一捕获这些 upvalue
     local page
     local reopen
-    -- 列表视图不渲染 custom build 条目：用一条纯菜单行作为顶部「继续阅读」入口（点击直达在读卷册）
-    local continue_row
-    if continue_entry then
-        continue_row = {
-            kind = "book",
-            text = T(_("继续阅读：%1"), continue_entry.text),
-            book = continue_entry.book,
-            local_path = continue_entry.local_path,
-            _continue_jump = true,
-            callback = continue_entry.callback,
-        }
-    end
 
-    -- 顶部快捷入口（仅网格视图渲染；列表视图不支持 custom build 条目）
-    local top_entries = {}
-    if continue_entry then
-        top_entries[#top_entries + 1] = {
-            kind = "custom",
-            build = function()
-                return Button:new{
-                    text = T(_("继续阅读：%1"), continue_entry.text),
-                    text_font_size = 14,
-                    bordersize = 1,
-                    radius = px(16),
-                    padding_h = px(18),
-                    padding_v = px(8),
-                    margin = 0,
-                    callback = function()
-                        if continue_entry.callback then continue_entry.callback() end
-                    end,
-                }
-            end,
-        }
-    end
-    if #download_all > 0 then
-        top_entries[#top_entries + 1] = {
-            kind = "custom",
-            build = function()
-                return Button:new{
-                    text = T(_("下载全部未下载（%1）"), #download_all),
-                    text_font_size = 14,
-                    bordersize = 1,
-                    radius = px(16),
-                    padding_h = px(18),
-                    padding_v = px(8),
-                    margin = 0,
-                    callback = function()
-                        kbpages.confirmDownloadVolumes(page, download_all, title, function()
-                            for _, e in ipairs(entries) do refresh_entry(e) end
-                            if page and page.refreshRows then
-                                page:refreshRows()
-                            elseif page and page.refreshLocalStatus then
-                                page:refreshLocalStatus()
-                            end
-                            refresh_parent_grid()
-                        end, skey, opts)
-                    end,
-                }
-            end,
-        }
-    end
-    local display_entries = {}
-    for _, e in ipairs(top_entries) do display_entries[#display_entries + 1] = e end
-    for _, e in ipairs(entries) do display_entries[#display_entries + 1] = e end
     local list_entries = {}
-    if continue_row then list_entries[#list_entries + 1] = continue_row end
     if #entries == 0 then
         -- 列表视图不渲染 custom build 卡片：用普通文本行作为空态提示 + 重新加载 / 设置… 出口
         list_entries[#list_entries + 1] = {
@@ -6561,14 +6486,6 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
             end,
         }
     else
-        if #download_all > 0 then
-            list_entries[#list_entries + 1] = {
-                kind = "book",
-                text = T(_("下载全部未下载（%1）"), #download_all),
-                _continue_jump = true,
-                _download_all_row = true,
-            }
-        end
         for _, e in ipairs(entries) do list_entries[#list_entries + 1] = e end
     end
 
@@ -6595,7 +6512,6 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         -- 空态卡片仅网格视图渲染；列表视图的普通空态行已在 list_entries 中构造
         local empty_entry = remote_empty_entry(plugin, function() reopen() end)
         entries[#entries + 1] = empty_entry
-        display_entries[#display_entries + 1] = empty_entry
     end
     local function show_volume_hold_menu(holder, item, is_list_menu)
         if holder.selection_mode or not (item and item.book) then
@@ -6744,17 +6660,6 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                 refresh_parent_grid()
             end)
         end
-        for _, e in ipairs(menu.item_table) do
-            if e._download_all_row then
-                e.callback = function()
-                    kbpages.confirmDownloadVolumes(menu, download_all, title, function()
-                        for _, x in ipairs(entries) do refresh_entry(x) end
-                        if menu.refreshRows then menu:refreshRows() end
-                        refresh_parent_grid()
-                    end, skey, opts)
-                end
-            end
-        end
         if plugin._dev_list_page then
             local p = plugin._dev_list_page
             plugin._dev_list_page = nil
@@ -6793,7 +6698,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     grid = KbGrid:new{
         title = title,
         subtitle = T(_("共 %1 项"), #books),
-        item_table = display_entries,
+        item_table = entries,
         view_mode = "grid",
         enable_local_filter = #books >= 20,
         sort_text = kbpages.sort_label(sort_options, sort_mode),
