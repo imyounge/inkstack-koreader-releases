@@ -3,14 +3,14 @@
   "app": "KavitaBooks",
   "name": "Kavita Books (KOReader)",
   "version": "0.1.5",
-  "version_code": 511177,
-  "version_name": "0.1.5-nightly.20261222",
+  "version_code": 512360,
+  "version_name": "0.1.5-nightly.20261223",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-21T23:55:57+00:00",
-  "notes": "Nightly build 0.1.5-nightly.20261222 (version_code 511177) · main@4944fb4\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
-  "files_base": "files/0.1.5-nightly.20261222",
-  "total_size": 935544,
+  "published_at": "2026-12-22T19:20:26+00:00",
+  "notes": "Nightly build 0.1.5-nightly.20261223 (version_code 512360) · main@2731011\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
+  "files_base": "files/0.1.5-nightly.20261223",
+  "total_size": 937249,
   "files": [
     {
       "path": "_meta.lua",
@@ -59,8 +59,8 @@
     },
     {
       "path": "kbgrid.lua",
-      "size": 136456,
-      "sha256": "9ad8b14002de2d4d58d944ece039e7683d43547fb7b50f54b0a35bee5428cb2d"
+      "size": 138161,
+      "sha256": "e9bcd7eeb65ab4e1e8e24dbb96678d0ae851822c1a55709bddc1cddf432f4b60"
     },
     {
       "path": "kbi18n.lua",
@@ -125,7 +125,7 @@
     {
       "path": "main.lua",
       "size": 96710,
-      "sha256": "42c354cf671e5acdb3c2a8f9a12f1dfdb653091a90b97b105b4b8c8ac6cdef64"
+      "sha256": "10568f0647ccd4dd73892d97ee139052989ccee147a318e230348509c9d1cdb7"
     },
     {
       "path": "icons/cloud.svg",
@@ -144,6 +144,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 243221,
-  "zip_sha256": "543abe01ec989d34adc05e51e8df3e0bebee5be7f1b274c0afc6a8c94016f4db"
+  "zip_size": 243689,
+  "zip_sha256": "3bc992f2f6f67e441efa3abb6c4bdb2d53b888a94482c74c901ffad0332d9a26"
 }
