@@ -313,7 +313,7 @@ function KbCell:init()
             alignment = "center",
             height_overflow_show_ellipsis = true,
         }
-        -- 进度槽位：封面 → 书名 → 进度（已读 % / 读到… + 进度条，或下载进度）。
+        -- 进度槽位：封面 → 进度（已读 % / 读到… + 进度条，或下载进度）→ 书名。
         -- 固定高度，空着时不显示内容但保留占位，避免同一行书名高低不齐。
         self.progress_slot_empty = VerticalSpan:new{ width = self.menu.progress_slot_h or 0 }
         self.progress_slot = CenterContainer:new{
@@ -324,8 +324,8 @@ function KbCell:init()
             align = "center",
             self.stack,
             VerticalSpan:new{ width = self.menu.gap_title },
-            self.title_widget,
             self.progress_slot,
+            self.title_widget,
         }
     end
 
