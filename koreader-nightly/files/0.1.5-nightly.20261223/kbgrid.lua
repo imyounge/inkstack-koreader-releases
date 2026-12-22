@@ -94,14 +94,6 @@ end
 local function text_width(text, fs, bold)
     return (measure_text(text, Font:getFace("cfont", fs), bold))
 end
--- 网格模式：封面下方「阅读 / 下载进度」固定槽位的高度（与 KbCell:buildProgressWidget 的内边距保持一致）。
--- 放在封面下方而不是叠在封面上：不遮挡封面，也不会有封面底边从进度条下方漏出来。
--- 所有单元格都保留同高槽位（没有进度的书为空占位），保证同一行书名对齐、行高一致。
-local function grid_progress_slot_height(title_font_size)
-    local fs = math.max(11, math.floor((title_font_size or 18) * 0.72))
-    local pad = px(5)
-    return pad * 2 + text_height(fs, true) + px(2) + math.max(4, px(4))
-end
 -- 按可用像素宽度截断 utf8 文本（中文按字符截断，末尾加省略号）
 local function truncate_to_width(text, fs, max_w, bold)
     if not text or text == "" then return "" end
@@ -313,18 +305,10 @@ function KbCell:init()
             alignment = "center",
             height_overflow_show_ellipsis = true,
         }
-        -- 进度槽位：封面 → 进度（已读 % / 读到… + 进度条，或下载进度）→ 书名。
-        -- 固定高度，空着时不显示内容但保留占位，避免同一行书名高低不齐。
-        self.progress_slot_empty = VerticalSpan:new{ width = self.menu.progress_slot_h or 0 }
-        self.progress_slot = CenterContainer:new{
-            dimen = Geom:new{ x = 0, y = 0, w = self.width, h = self.menu.progress_slot_h or 0 },
-            self.progress_slot_empty,
-        }
         self[1] = VerticalGroup:new{
             align = "center",
             self.stack,
             VerticalSpan:new{ width = self.menu.gap_title },
-            self.progress_slot,
             self.title_widget,
         }
     end
@@ -476,7 +460,9 @@ end
 function KbCell:buildProgressWidget(info)
     info = info or self.progress_info or {}
     local fs = math.max(11, math.floor((self.menu.title_font_size or 18) * 0.72))
-    local bar_w = math.max(20, self.inner_cover_w - px(12))
+    -- 通栏贴底：白块宽度 = 封面内宽（bar_w + 左右 padding = inner_cover_w），不再比封面窄、不留缝
+    local pad = px(3)
+    local bar_w = math.max(20, self.inner_cover_w - 2 * pad)
     local bar_h = math.max(4, px(4))
     local label = TextWidget:new{
         text = truncate_to_width(info.text or "", fs, bar_w, true),
@@ -492,7 +478,6 @@ function KbCell:buildProgressWidget(info)
         percentage = info.ratio or 0,
     }
     local vg = VerticalGroup:new{ align = "center", label, VerticalSpan:new{ width = px(2) }, bar }
-    local pad = px(5)
     return FrameContainer:new{
         bordersize = 0, margin = 0,
         padding_top = pad, padding_bottom = pad, padding_left = pad, padding_right = pad,
@@ -628,19 +613,12 @@ function KbCell:refreshOverlays()
     local items = {
         { widget = self.base_cover, ax = "center", ay = "center" },
     }
-    -- 下载进度优先显示；空闲时显示阅读进度。
-    -- 网格模式统一放进封面下方的 progress_slot（不再叠在封面底部，避免遮挡封面和露出封面底边）；
-    -- 白底黑字，墨水屏安全，不用渐变蒙层。列表模式的阅读进度在文字区里，下载进度仍叠在小封面底部。
-    if self.progress_slot then
-        local prog_widget = nil
-        if self.progress_info then
-            prog_widget = self:buildProgressWidget(self.progress_info)
-        elseif self.read_info then
-            prog_widget = self:buildProgressWidget(self.read_info)
-        end
-        self.progress_slot[1] = prog_widget or self.progress_slot_empty
-    elseif self.progress_info then
-        items[#items + 1] = { widget = self:buildProgressWidget(self.progress_info), ax = "center", ay = "bottom", dy = px(3) }
+    -- 下载进度优先显示；空闲时仅网格模式在封面底部展示阅读进度（列表模式用文字区的进度条）
+    -- 白底黑字，墨水屏安全，不用渐变蒙层
+    if self.progress_info then
+        items[#items + 1] = { widget = self:buildProgressWidget(self.progress_info), ax = "center", ay = "bottom", dy = 0 }
+    elseif self.read_info and self.menu.view_mode ~= "list" then
+        items[#items + 1] = { widget = self:buildProgressWidget(self.read_info), ax = "center", ay = "bottom", dy = 0 }
     end
     local count = self.entry.local_count or 0
     if (self.entry.kind == "series" or self.entry.kind == "book")
@@ -1224,8 +1202,7 @@ function KbScrollGrid:init()
         self.gap_title = px(3)
         self.cover_width = self.item_width
         self.cover_height = math.floor(self.item_width * 1.38)
-        self.progress_slot_h = grid_progress_slot_height(self.title_font_size)
-        self.item_height = self.cover_height + self.gap_title + self.title_height + self.progress_slot_h
+        self.item_height = self.cover_height + self.gap_title + self.title_height
     end
 
     self.cells = {}
@@ -1881,8 +1858,7 @@ function KbScrollGrid:refreshCoverSize()
     self.item_width = math.floor((self.layout_w - (1 + nb_cols) * self.item_margin) / nb_cols)
     self.cover_width = self.item_width
     self.cover_height = math.floor(self.item_width * 1.38)
-    self.progress_slot_h = self.progress_slot_h or grid_progress_slot_height(self.title_font_size)
-    self.item_height = self.cover_height + self.gap_title + self.title_height + self.progress_slot_h
+    self.item_height = self.cover_height + self.gap_title + self.title_height
     self:_rebuildView()
 end
 
