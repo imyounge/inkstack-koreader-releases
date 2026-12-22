@@ -848,7 +848,7 @@ local function build_kavita_toolbar(width, opts)
         local hint = CenterContainer:new{
             dimen = Geom:new{ x = 0, y = 0, w = width, h = row_h },
             TextWidget:new{
-                text = _("点按选择 · 点空白处退出"),
+                text = _("点按条目多选 · 点空白处退出"),
                 face = Font:getFace("cfont", 13),
                 bold = false,
                 fgcolor = Blitbuffer.COLOR_DARK_GRAY,
@@ -887,7 +887,7 @@ local function build_kavita_toolbar(width, opts)
             right[#right + 1] = make_chip(compact and "" or (opts.view_text or ""), false, opts.view_cb, view_icon)
         end
         if opts.select_cb then
-            right[#right + 1] = make_chip(compact and "" or _("选择"), false, opts.select_cb, "check")
+            right[#right + 1] = make_chip(compact and "" or _("多选"), false, opts.select_cb, "check")
         end
         local wl, wr = 0, 0
         for _, c in ipairs(left) do wl = wl + c:getSize().w end
@@ -1075,7 +1075,7 @@ local function build_selection_bar(width, fs, count, selectable_total, handlers,
     local hint_text
     if (count or 0) > 0 and local_selected == 0 and download_candidates == 0 then
         hint_text = _("所选没有已下载文件")
-    elseif download_candidates == 0 then
+    elseif (count or 0) > 0 and download_candidates == 0 then
         hint_text = _("所选已全部下载")
     end
     if hint_text then

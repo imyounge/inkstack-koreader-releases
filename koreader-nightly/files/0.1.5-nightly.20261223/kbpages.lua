@@ -235,10 +235,14 @@ local function close_busy(info)
     if info then UIManager:close(info) end
 end
 
+-- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s，便于看清原因
+local TIMEOUT_SUCCESS = 3
+local TIMEOUT_ERROR = 6
+
 local function show_error(err, prefix)
     UIManager:show(InfoMessage:new{
         text = (prefix or _("操作失败")) .. "\n" .. tostring(err or _("未知错误")),
-        timeout = 5,
+        timeout = TIMEOUT_ERROR,
     })
 end
 
@@ -485,6 +489,82 @@ local function offline_empty_widget(menu, plugin)
     }
 end
 
+-- 在线书源空态卡片：与离线空态同风格，提供「重新加载」与「设置」入口，避免空源只弹瞬时报错后留空白页。
+local function remote_empty_entry(plugin, reopen_fn, opts)
+    opts = opts or {}
+    local message = opts.message or _("当前书源暂无内容")
+    local hint = opts.hint or _("书库可能为空，或资料库 / 目录下没有可阅读的书籍；可重新加载，或进入设置检查书源连接。")
+    return {
+        kind = "custom",
+        build = function(menu)
+            local w = (menu and menu.layout_w or Screen:getWidth()) - px(28)
+            if w < px(160) then w = px(160) end
+            local pad_lr = px(14)
+            local inner_w = w - pad_lr * 2 - 2
+            local group = VerticalGroup:new{ align = "center" }
+            group[#group + 1] = TextWidget:new{
+                text = message,
+                face = Font:getFace("cfont", 15),
+                bold = true,
+            }
+            group[#group + 1] = VerticalSpan:new{ width = px(5) }
+            group[#group + 1] = TextBoxWidget:new{
+                text = hint,
+                face = Font:getFace("cfont", 12),
+                width = inner_w,
+                alignment = "center",
+                fgcolor = Blitbuffer.COLOR_DARK_GRAY,
+                bgcolor = Blitbuffer.COLOR_GRAY_E,
+            }
+            group[#group + 1] = VerticalSpan:new{ width = px(10) }
+            local row = HorizontalGroup:new{ align = "center", gap = px(10) }
+            row[#row + 1] = Button:new{
+                text = _("重新加载"),
+                text_font_size = 14,
+                bordersize = 1,
+                radius = px(16),
+                padding_h = px(18),
+                padding_v = px(8),
+                margin = 0,
+                callback = function() if reopen_fn then reopen_fn() end end,
+            }
+            row[#row + 1] = Button:new{
+                text = _("设置…"),
+                text_font_size = 14,
+                bordersize = 1,
+                radius = px(16),
+                padding_h = px(18),
+                padding_v = px(8),
+                margin = 0,
+                callback = function()
+                    if plugin and plugin.showSettingsDialog then
+                        plugin:showSettingsDialog(function()
+                            kbpages.closeAll()
+                            kbpages.openBookshelf(plugin)
+                        end)
+                    end
+                end,
+            }
+            group[#group + 1] = row
+            group[#group + 1] = HorizontalSpan:new{ width = inner_w }
+            local card = FrameContainer:new{
+                bordersize = 1, margin = 0, radius = px(8),
+                padding_top = px(14), padding_bottom = px(12),
+                padding_left = pad_lr, padding_right = pad_lr,
+                color = Blitbuffer.COLOR_GRAY_D,
+                background = Blitbuffer.COLOR_GRAY_E,
+                group,
+            }
+            return VerticalGroup:new{
+                align = "center",
+                VerticalSpan:new{ width = px(2) },
+                card,
+            }
+        end,
+    }
+end
+kbpages.remote_empty_entry = remote_empty_entry
+
 -- 离线书架菜单：仅保留本地安全动作 + 重试连接；在线专属入口不在此列出。
 function kbpages.showOfflineMenu(plugin, grid)
     local dialog
@@ -536,6 +616,54 @@ end
 -- 声明晚于调用会退化成全局访问，离线进书架必崩）
 local function push_view(entry)
     table.insert(view_stack, entry)
+end
+
+-- 首页级视图（刷新时直接回源首页重建）；其余为子页（刷新只重建当前层，保留浏览栈/筛选/滚动位置）
+local HOME_VIEW_KINDS = {
+    home = true,
+    opds_home = true,
+    webdav_home = true,
+    cloud_import = true,
+    offline_local = true,
+}
+
+local function find_view_entry(widget)
+    for i = #view_stack, 1, -1 do
+        if view_stack[i].widget == widget then return view_stack[i] end
+    end
+    return nil
+end
+
+-- 菜单刷新按钮：子页给「刷新当前页 + 回到首页刷新」；首页级给原「刷新书架」。
+-- reload_home：回到源首页重建的回调（各书源清自己的缓存后重进首页）。
+local function refresh_rows(plugin, dialog, grid, reload_home)
+    local entry = find_view_entry(grid)
+    local close_d = function() if dialog then UIManager:close(dialog) end end
+    local allowed = function() return guardOnlineAction("remote_refresh") end
+    if entry and entry.refresh_cb and not HOME_VIEW_KINDS[entry.kind] then
+        return {
+            {
+                {
+                    text = _("刷新当前页"),
+                    callback = function() close_d(); if allowed() then entry.refresh_cb() end end,
+                },
+            },
+            {
+                {
+                    text = _("回到首页刷新"),
+                    callback = function() close_d(); if allowed() then reload_home() end end,
+                },
+            },
+        }
+    end
+    return {
+        {
+            {
+                text = _("刷新书架"),
+                callback = function() close_d(); if allowed() then reload_home() end end,
+            },
+        },
+    }
 end
 
 local function apply_initial_view_state(grid, opts)
@@ -686,9 +814,9 @@ function kbpages.showLocalFallback(plugin, opts)
     end
 
     local grid
-    local function reopen_local(next_sort)
+    local function reopen_local(next_sort, keep_scroll)
         local lf = grid and grid.local_filter or opts.local_filter
-        local sr = grid and grid_scroll_ratio(grid) or nil
+        local sr = (keep_scroll and grid) and grid_scroll_ratio(grid) or nil
         if grid and not grid._closing then
             forget(grid)
             UIManager:close(grid)
@@ -710,13 +838,13 @@ function kbpages.showLocalFallback(plugin, opts)
         sort_cb = (#entries > 0) and function()
             kbpages.showSortDialog(_("本机书籍排序"), LOCAL_SORTS, sort_mode, function(v)
                 kbsettings.setSortMode("local", v)
-                reopen_local(v)
+                reopen_local(v, false)
             end)
         end or nil,
         view_text = (#entries > 0) and kbpages.view_label() or nil,
         view_cb = (#entries > 0) and function()
             kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
-            reopen_local(sort_mode)
+            reopen_local(sort_mode, true)
         end or nil,
         meta_text_cb = function(e)
             if e and e.kind == "local_read" then
@@ -731,6 +859,34 @@ function kbpages.showLocalFallback(plugin, opts)
         end,
         item_select_cb = function(g, item)
             if item and item.kind == "local_read" then open_local(item) end
+        end,
+        is_selectable_cb = function(e) return e and e.kind == "local_read" end,
+        delete_local_cb = function(g, sel)
+            local targets = {}
+            for _, e in ipairs(sel or {}) do
+                if e and e.kind == "local_read" and e.local_path then targets[#targets + 1] = e end
+            end
+            if #targets == 0 then return end
+            local dlg
+            dlg = ConfirmBox:new{
+                text = T(_("将删除 %1 个卷册的本地文件（含阅读进度与书签，不影响远端服务器），确定？"), #targets),
+                ok_text = _("删除"),
+                ok_callback = function()
+                    UIManager:close(dlg)
+                    local ok_n, fail_n = 0, 0
+                    for _, e in ipairs(targets) do
+                        if kbpages.deleteLocalBook(e.local_path) then ok_n = ok_n + 1 else fail_n = fail_n + 1 end
+                    end
+                    reopen_local(sort_mode)
+                    UIManager:show(InfoMessage:new{
+                        text = T(_("已删除 %1 个本地文件，%2 个删除失败"), ok_n, fail_n),
+                        timeout = fail_n > 0 and TIMEOUT_ERROR or TIMEOUT_SUCCESS,
+                    })
+                end,
+                cancel_text = _("取消"),
+                cancel_callback = function() UIManager:close(dlg) end,
+            }
+            UIManager:show(dlg)
         end,
         item_hold_cb = function(g, item)
             if not (item and item.local_path) then return end
@@ -747,7 +903,7 @@ function kbpages.showLocalFallback(plugin, opts)
                         UIManager:close(dialog)
                         local confirm_dlg
                         confirm_dlg = ConfirmBox:new{
-                            text = T(_("将删除 %1 个卷册的本地文件（不影响远端服务器），确定？"), 1),
+                            text = T(_("删除《%1》的本地文件？阅读进度与书签也会一并删除，不影响远端服务器。"), item.text),
                             ok_text = _("删除"),
                             ok_callback = function()
                                 UIManager:close(confirm_dlg)
@@ -868,6 +1024,7 @@ local function capture_view_snapshot()
                     kind = "webdav_home",
                     scroll = grid_scroll_ratio(w),
                     local_filter = w.local_filter,
+                    filter = v.filter,
                 }
             elseif v.kind == "webdav_dir" and v.relpath then
                 snapshot[#snapshot + 1] = {
@@ -876,6 +1033,7 @@ local function capture_view_snapshot()
                     title = v.title,
                     scroll = grid_scroll_ratio(w),
                     local_filter = w.local_filter,
+                    filter = v.filter,
                 }
             elseif v.kind == "cloud_import" then
                 snapshot[#snapshot + 1] = {
@@ -1043,6 +1201,7 @@ local function restore_view_stack(plugin, snapshot, idx, parent_grid)
             use_cache = true,
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
+            filter = snap.filter,
             on_shown = proceed,
         })
     elseif snap.kind == "webdav_dir" and snap.relpath then
@@ -1051,6 +1210,7 @@ local function restore_view_stack(plugin, snapshot, idx, parent_grid)
             use_cache = true,
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
+            filter = snap.filter,
             on_shown = proceed,
         })
     elseif snap.kind == "cloud_import" then
@@ -1307,6 +1467,106 @@ function kbpages.handleDocumentClosed(closed_file)
     UIManager:scheduleIn(0.4, function() check(20) end)
 end
 
+--[[--
+关书后重建的 FileManager 上，在首帧绘制前直接恢复书架快照，避免 0.4s 兜底期间露出底层文件管理器。
+与 handleDocumentClosed 的 0.4s 延迟轮询互为兜底：新路径先清 return_state 后，旧回调因 return_state ~= st 自动 no-op。
+--]]
+local fm_schedule_fallback
+local fm_restore_check
+
+-- 当前 plugin 是否仍是有效 FileManager（未转 ReaderUI、未退出/关闭中），口径同 main.lua startup_bookshelf_allowed
+local function fm_restore_state_valid(plugin)
+    if not plugin or not plugin.ui or plugin.ui.document then return false end
+    local ok_fm, FM = pcall(require, "apps/filemanager/filemanager")
+    local fm = ok_fm and FM and FM.instance
+    if not fm or fm ~= plugin.ui then return false end
+    if fm.tearing_down or fm._closing then return false end
+    return true
+end
+
+-- 是否仍有活动 ReaderUI（文档内部重载/切换中）：此时保留返回状态，不触发恢复
+local function fm_reader_active()
+    local ok_rui, RUI = pcall(require, "apps/reader/readerui")
+    return ok_rui and RUI and RUI.instance and RUI.instance.document and true or false
+end
+
+-- FileManager 顶层是否被弹窗/菜单挡住（口径同 handleDocumentClosed：顶层非 plugin.ui / homescreen / 墨栈网格）
+local function fm_top_blocked(plugin)
+    local stack = UIManager._window_stack
+    local top = type(stack) == "table" and stack[#stack] and stack[#stack].widget
+    if not top then return false end
+    if top == plugin.ui then return false end
+    if top.name == "homescreen" or top.name == "kavita_scroll_grid" then return false end
+    return true
+end
+
+-- 执行恢复：清返回状态与对应会话，按快照重建页面栈
+local function fm_do_restore(plugin, st)
+    local snap = st.snapshot or {}
+    logger.info("KavitaBooks: restoring bookshelf on filemanager init, views=" .. tostring(#snap), describe_snapshot(snap))
+    return_state = nil
+    if not st.file or (reading_session and reading_session.path == st.file) then
+        reading_session = nil
+    end
+    local ok, err = pcall(function()
+        if #snap == 0 then
+            -- 无页面快照：按当前书源重新进书架，不强行拉 Kavita 首页（口径同 handleDocumentClosed）
+            kbpages.openBookshelf(plugin)
+        else
+            restore_view_stack(plugin, snap, 1)
+        end
+    end)
+    if not ok then
+        logger.warn("KavitaBooks: restore bookshelf failed", tostring(err))
+    end
+end
+
+-- 兜底调度：handleDocumentClosed 尚未执行（closed_seq == 0）时，自行补一次延迟检查，避免恢复永远丢失
+function fm_schedule_fallback(plugin, st)
+    if (st.closed_seq or 0) > 0 then return end
+    if st.fm_fallback_scheduled then return end
+    st.fm_fallback_scheduled = true
+    UIManager:scheduleIn(0.4, function()
+        if return_state ~= st then return end
+        fm_restore_check(plugin, st)
+    end)
+end
+
+-- nextTick 与兜底共用的检查入口：条件不满足时不清状态，交由兜底轮询
+function fm_restore_check(plugin, st)
+    if return_state ~= st then return end
+    if fm_reader_active() then
+        -- 文档内部重载/切换：保留返回状态等待真正退出
+        fm_schedule_fallback(plugin, st)
+        return
+    end
+    if not fm_restore_state_valid(plugin) then
+        fm_schedule_fallback(plugin, st)
+        return
+    end
+    if fm_top_blocked(plugin) then
+        -- 顶层有弹窗/菜单（如「退出 KOReader?」确认框）：先不恢复，等其处理完
+        fm_schedule_fallback(plugin, st)
+        return
+    end
+    fm_do_restore(plugin, st)
+end
+
+-- FileManager 插件 init 时调用：检测到待恢复的返回状态并已安排 nextTick 首帧前恢复则返回 true，否则 false
+function kbpages.onFileManagerPluginInit(plugin)
+    if not kbsettings.getReturnToBookshelf() then return false end
+    local st = return_state
+    if not st or not st.opened then return false end
+    if fm_reader_active() then return false end
+    if st.fm_restore_scheduled then return false end
+    st.fm_restore_scheduled = true
+    local captured = st
+    UIManager:nextTick(function()
+        fm_restore_check(plugin, captured)
+    end)
+    return true
+end
+
 local function next_chapter_info(session)
     local books = session and session.books or {}
     local idx = tonumber(session and session.index) or 0
@@ -1500,7 +1760,11 @@ function kbpages.handleEndOfBook(plugin)
                     callback = open_next,
                 },
                 {
-                    text = _("退出"),
+                    text = _("留在本书"),
+                    callback = dismiss_end_prompt,
+                },
+                {
+                    text = _("返回书架"),
                     callback = exit_reader,
                 },
             },
@@ -1510,11 +1774,11 @@ function kbpages.handleEndOfBook(plugin)
         buttons = {
             {
                 {
-                    text = _("退出到书架"),
+                    text = _("返回书架"),
                     callback = exit_reader,
                 },
                 {
-                    text = _("留在此页"),
+                    text = _("留在本书"),
                     callback = dismiss_end_prompt,
                 },
             },
@@ -2154,7 +2418,7 @@ function kbpages.confirmDeleteLocal(grid, entries, opts)
         end
         return
     end
-    local confirm_text = T(_("将删除 %1 个系列的本地文件（不影响远端服务器），确定？"), n)
+    local confirm_text = T(_("将删除 %1 个系列的本地文件（含阅读进度与书签，不影响远端服务器），确定？"), n)
     if #legacy_only > 0 then
         confirm_text = confirm_text .. "\n" .. T(_("另有 %1 个旧版目录将跳过，请进入系列逐本删除。"), #legacy_only)
     end
@@ -2213,7 +2477,7 @@ function kbpages.confirmDeleteVolumes(menu, entries, on_done)
     end
     local dlg
     dlg = ConfirmBox:new{
-        text = T(_("将删除 %1 个卷册的本地文件（不影响远端服务器），确定？"), n),
+        text = T(_("将删除 %1 个卷册的本地文件（含阅读进度与书签，不影响远端服务器），确定？"), n),
         ok_text = _("删除"),
         ok_callback = function()
             UIManager:close(dlg)
@@ -2910,6 +3174,10 @@ local function compare_entries(a, b, mode)
         return cmp_num(a._progress, b._progress, true)
     end
     -- 默认：智能排序（已下载 + 最近阅读优先，其次按对应时间/书名）
+    -- 系列页「在读/下一话」卷册显式置顶（不依赖下载状态），与排序弹窗说明一致，进入系列页首屏即可见
+    local ca = a.book and a.book.is_continue
+    local cb = b.book and b.book.is_continue
+    if ca ~= cb then return ca and -1 or 1 end
     local ta, tb = smart_tier(a), smart_tier(b)
     if ta ~= tb then return ta < tb and -1 or 1 end
     local r
@@ -2981,7 +3249,7 @@ function kbpages.view_label()
     return kbsettings.getViewMode() == "list" and ("→ " .. _("网格")) or ("→ " .. _("列表"))
 end
 
-function kbpages.showSortDialog(title, options, current, on_select)
+function kbpages.showSortDialog(title, options, current, on_select, note)
     local dialog
     local buttons = {}
     for _, opt in ipairs(options) do
@@ -3000,7 +3268,7 @@ function kbpages.showSortDialog(title, options, current, on_select)
         callback = function() UIManager:close(dialog) end,
     } })
     dialog = ButtonDialog:new{
-        title = title or _("排序方式"),
+        title = note and ((title or _("排序方式")) .. "\n" .. note) or (title or _("排序方式")),
         buttons = buttons,
     }
     UIManager:show(dialog)
@@ -3155,12 +3423,14 @@ end
 local function open_generic_search_dialog(plugin, template)
     if not template then return end
     local dlg
+    -- 与 Kavita 搜索共用内存记忆的最近一次关键词（不落盘、不写日志）
+    local prefill = kbpages._last_search_query or ""
     dlg = MultiInputDialog:new{
         title = _("搜索 OPDS 目录"),
         fields = {
             {
                 description = _("关键词"),
-                text = "",
+                text = prefill,
             },
         },
         buttons = {
@@ -3179,6 +3449,7 @@ local function open_generic_search_dialog(plugin, template)
                             UIManager:show(InfoMessage:new{ text = _("请输入搜索关键词"), timeout = 2 })
                             return
                         end
+                        kbpages._last_search_query = q
                         UIManager:close(dlg)
                         local surl = kbgopds.searchUrl(template, q)
                         if not surl then
@@ -3202,12 +3473,14 @@ end
 ------------------------------------------------------------------------
 kbpages.openKavitaSearchDialog = function(plugin, initial_query, replace_grid)
     local dlg
+    -- 仅内存记忆最近一次关键词（不落盘、不写日志），再次打开对话框时预填
+    local prefill = initial_query or kbpages._last_search_query or ""
     dlg = MultiInputDialog:new{
         title = _("搜索 Kavita 系列"),
         fields = {
             {
                 description = _("系列名关键词"),
-                text = initial_query or "",
+                text = prefill,
                 hint = _("输入系列名关键词"),
             },
         },
@@ -3227,6 +3500,7 @@ kbpages.openKavitaSearchDialog = function(plugin, initial_query, replace_grid)
                             UIManager:show(InfoMessage:new{ text = _("请输入搜索关键词"), timeout = 2 })
                             return
                         end
+                        kbpages._last_search_query = q
                         UIManager:close(dlg)
                         kbpages.searchKavita(plugin, q, replace_grid)
                     end,
@@ -3347,7 +3621,7 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
     }
     kbpages._dev_last_grid = grid
     remember(grid)
-    push_view({ kind = "kavita_search", widget = grid, query = q, items = items, source = opts.source })
+    push_view({ kind = "kavita_search", widget = grid, query = q, items = items, source = opts.source, refresh_cb = reopen_results })
     UIManager:show(grid)
     apply_initial_view_state(grid, opts)
     if opts.on_shown then pcall(opts.on_shown, grid) end
@@ -3801,10 +4075,6 @@ showGenericFeed = function(plugin, feed_url, opts)
                 entries[#entries + 1] = e
             end
         end
-        if #entries == 0 then
-            UIManager:show(InfoMessage:new{ text = _("这个目录里没有内容"), timeout = 3 })
-            return
-        end
         local next_url = (opts.next_url ~= nil) and (opts.next_url or nil) or feed.next_url
         local seen = {}
         for _, e in ipairs(entries) do
@@ -3833,6 +4103,12 @@ showGenericFeed = function(plugin, feed_url, opts)
                 local_filter = lf,
                 initial_scroll = sr,
             })
+        end
+        if #entries == 0 then
+            entries[#entries + 1] = remote_empty_entry(plugin, function()
+                kbpages._gopds_feed_cache[cache_key] = nil
+                reopen_feed()
+            end, { message = _("这个目录里没有内容") })
         end
 
         local filter_text, filter_cb
@@ -3886,7 +4162,7 @@ showGenericFeed = function(plugin, feed_url, opts)
                         if #new_items == 0 then
                             UIManager:show(InfoMessage:new{
                                 text = T(_("加载失败：%1"), nerr or _("未知错误")),
-                                timeout = 4,
+                                timeout = TIMEOUT_ERROR,
                             })
                             return nil
                         end
@@ -3946,7 +4222,7 @@ showGenericFeed = function(plugin, feed_url, opts)
             end,
         }
         remember(grid)
-        push_view({ kind = "opds_feed", widget = grid, url = feed_url, title = title, nav_item = opts.nav_item })
+        push_view({ kind = "opds_feed", widget = grid, url = feed_url, title = title, nav_item = opts.nav_item, refresh_cb = reopen_feed })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         apply_initial_view_state(grid, opts)
@@ -3967,75 +4243,60 @@ end
 
 function kbpages.showGenericHomeMenu(plugin, grid)
     local dialog
-    local buttons = source_menu_buttons({
-            {
-                {
-                    text = _("刷新书架"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if not guardOnlineAction("remote_refresh") then return end
-                        kbpages._gopds_home_cache = nil
-                        kbpages._gopds_feed_cache = {}
-                        kbpages.closeAll()
-                        showGenericHome(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("过滤当前列表…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("云同步…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        enterCloudImport(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("阅读统计与目标…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        kbpages.showStats(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("设置…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        plugin:showSettingsDialog(function()
-                            kbpages.closeAll()
-                            kbpages.openBookshelf(plugin)
-                        end)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("同步说明…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        plugin:showKosyncHelp()
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("关闭"),
-                    callback = function() UIManager:close(dialog) end,
-                },
-            },
-        }, grid)
+    local reload_home = function()
+        kbpages._gopds_home_cache = nil
+        kbpages._gopds_feed_cache = {}
+        kbpages.closeAll()
+        showGenericHome(plugin)
+    end
+    local rows = {}
+    -- 逐项追加：refresh_rows 非末位展开会被截断，不能用 { unpack(...), ... }
+    for _, r in ipairs(refresh_rows(plugin, dialog, grid, reload_home)) do
+        rows[#rows + 1] = r
+    end
+    rows[#rows + 1] = { {
+        text = _("过滤当前列表…"),
+        callback = function()
+            UIManager:close(dialog)
+            if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("云同步目录…"),
+        callback = function()
+            UIManager:close(dialog)
+            enterCloudImport(plugin)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("阅读统计与目标…"),
+        callback = function()
+            UIManager:close(dialog)
+            kbpages.showStats(plugin)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("设置…"),
+        callback = function()
+            UIManager:close(dialog)
+            plugin:showSettingsDialog(function()
+                kbpages.closeAll()
+                kbpages.openBookshelf(plugin)
+            end)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("同步说明…"),
+        callback = function()
+            UIManager:close(dialog)
+            plugin:showKosyncHelp()
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("关闭"),
+        callback = function() UIManager:close(dialog) end,
+    } }
+    local buttons = source_menu_buttons(rows, grid)
     dialog = ButtonDialog:new{
         title = T(_("%1 · 数据源：通用 OPDS"), kbsettings.getShelfName()),
         buttons = buttons,
@@ -4171,13 +4432,8 @@ showGenericHome = function(plugin, opts)
             end
         end
 
-        local has_content = #local_recent > 0 or #recent_books > 0
-            or #base.nav_entries > 0 or #base.root_books > 0
-        if not has_content then
-            dismiss_loading_page()
-            UIManager:show(InfoMessage:new{ text = _("OPDS 目录中没有可显示的内容"), timeout = 3 })
-            return
-        end
+        -- 空态判定需在插入阅读概览 widget 之前完成，否则默认开启概览时空态卡片永远不会出现。
+        local has_content = #items > 0
         if kbsettings.getShowStatsHome() then
             table.insert(items, 1, {
                 kind = "custom",
@@ -4198,6 +4454,12 @@ showGenericHome = function(plugin, opts)
                 UIManager:close(grid)
             end
             showGenericHome(plugin, { use_cache = true, local_filter = lf, initial_scroll = sr })
+        end
+        if not has_content then
+            items[#items + 1] = remote_empty_entry(plugin, function()
+                kbpages._gopds_home_cache = nil
+                reopen_home()
+            end)
         end
         local search_template = kbpages._gopds_root_search_url == kbgopds.getRootUrl()
             and kbpages._gopds_root_search_template or nil
@@ -4272,7 +4534,7 @@ showGenericHome = function(plugin, opts)
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
-        push_view({ kind = "opds_home", widget = grid })
+        push_view({ kind = "opds_home", widget = grid, refresh_cb = reopen_home })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         apply_initial_view_state(grid, opts)
@@ -4519,13 +4781,6 @@ showWebdavDir = function(plugin, relpath, opts)
                 items[#items + 1] = b
             end
         end
-        if #items == 0 then
-            UIManager:show(InfoMessage:new{
-                text = filter ~= "" and _("没有匹配的文件") or _("这个目录里没有可阅读的文件"),
-                timeout = 3,
-            })
-            return
-        end
         local grid
         local function reopen_dir()
             local lf = grid and grid.local_filter or nil
@@ -4540,6 +4795,14 @@ showWebdavDir = function(plugin, relpath, opts)
                 use_cache = true,
                 local_filter = lf,
                 initial_scroll = sr,
+            })
+        end
+        if #items == 0 then
+            items[#items + 1] = remote_empty_entry(plugin, function()
+                kbpages._webdav_dir_cache[cache_key] = nil
+                reopen_dir()
+            end, {
+                message = filter ~= "" and _("没有匹配的文件") or _("这个目录里没有可阅读的文件"),
             })
         end
         local subtitle = T(_("WebDAV · %1 个目录 · %2 本书"), ndirs, nfiles)
@@ -4583,7 +4846,7 @@ showWebdavDir = function(plugin, relpath, opts)
             end,
         }
         remember(grid)
-        push_view({ kind = "webdav_dir", widget = grid, relpath = rel, title = title })
+        push_view({ kind = "webdav_dir", widget = grid, relpath = rel, title = title, filter = filter, refresh_cb = reopen_dir })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         apply_initial_view_state(grid, opts)
@@ -4660,75 +4923,60 @@ end
 
 function kbpages.showWebdavHomeMenu(plugin, grid)
     local dialog
-    local buttons = source_menu_buttons({
-            {
-                {
-                    text = _("刷新书架"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if not guardOnlineAction("remote_refresh") then return end
-                        kbpages._webdav_home_cache = nil
-                        kbpages._webdav_dir_cache = {}
-                        kbpages.closeAll()
-                        showWebdavHome(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("过滤当前列表…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("云同步…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        enterCloudImport(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("阅读统计与目标…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        kbpages.showStats(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("设置…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        plugin:showSettingsDialog(function()
-                            kbpages.closeAll()
-                            kbpages.openBookshelf(plugin)
-                        end)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("同步说明…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        plugin:showKosyncHelp()
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("关闭"),
-                    callback = function() UIManager:close(dialog) end,
-                },
-            },
-        }, grid)
+    local reload_home = function()
+        kbpages._webdav_home_cache = nil
+        kbpages._webdav_dir_cache = {}
+        kbpages.closeAll()
+        showWebdavHome(plugin)
+    end
+    local rows = {}
+    -- 逐项追加：refresh_rows 非末位展开会被截断，不能用 { unpack(...), ... }
+    for _, r in ipairs(refresh_rows(plugin, dialog, grid, reload_home)) do
+        rows[#rows + 1] = r
+    end
+    rows[#rows + 1] = { {
+        text = _("过滤当前列表…"),
+        callback = function()
+            UIManager:close(dialog)
+            if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("云同步目录…"),
+        callback = function()
+            UIManager:close(dialog)
+            enterCloudImport(plugin)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("阅读统计与目标…"),
+        callback = function()
+            UIManager:close(dialog)
+            kbpages.showStats(plugin)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("设置…"),
+        callback = function()
+            UIManager:close(dialog)
+            plugin:showSettingsDialog(function()
+                kbpages.closeAll()
+                kbpages.openBookshelf(plugin)
+            end)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("同步说明…"),
+        callback = function()
+            UIManager:close(dialog)
+            plugin:showKosyncHelp()
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("关闭"),
+        callback = function() UIManager:close(dialog) end,
+    } }
+    local buttons = source_menu_buttons(rows, grid)
     dialog = ButtonDialog:new{
         title = T(_("%1 · 数据源：WebDAV"), kbsettings.getShelfName()),
         buttons = buttons,
@@ -4770,13 +5018,15 @@ showWebdavHome = function(plugin, opts)
             if webdav_match_filter(b, filter) then files_f[#files_f + 1] = b end
         end
         local local_recent = scan_local_reading_records(12)
-        if #dirs_f == 0 and #files_f == 0 and #local_recent == 0 then
-            dismiss_loading_page()
-            UIManager:show(InfoMessage:new{
-                text = filter ~= "" and _("没有匹配的文件") or _("WebDAV 目录为空"),
-                timeout = 3,
-            })
-            return
+        local grid
+        local function reopen_home()
+            local lf = grid and grid.local_filter or nil
+            local sr = grid and grid_scroll_ratio(grid) or nil
+            if grid and not grid._closing then
+                forget(grid)
+                UIManager:close(grid)
+            end
+            showWebdavHome(plugin, { filter = filter, use_cache = true, local_filter = lf, initial_scroll = sr })
         end
         local items = {}
         if #local_recent > 0 then
@@ -4796,25 +5046,24 @@ showWebdavHome = function(plugin, opts)
             items[#items + 1] = { kind = "header", text = T(_("单本 · %1 本"), #files_f) }
             for fb_i, fb in ipairs(files_f) do items[#items + 1] = fb end
         end
+        local has_content = #items > 0
         if kbsettings.getShowStatsHome() then
             table.insert(items, 1, {
                 kind = "custom",
                 build = function(menu) return kbpages.buildStatsHomeWidget(menu) end,
             })
         end
+        if not has_content then
+            items[#items + 1] = remote_empty_entry(plugin, function()
+                kbpages._webdav_home_cache = nil
+                reopen_home()
+            end, {
+                message = filter ~= "" and _("没有匹配的文件") or _("WebDAV 目录为空"),
+            })
+        end
         local subtitle = T(_("WebDAV · %1 个系列 · %2 本单本"), #dirs_f, #files_f)
         if filter ~= "" then
             subtitle = subtitle .. T(_(" · 筛选：%1"), filter)
-        end
-        local grid
-        local function reopen_home()
-            local lf = grid and grid.local_filter or nil
-            local sr = grid and grid_scroll_ratio(grid) or nil
-            if grid and not grid._closing then
-                forget(grid)
-                UIManager:close(grid)
-            end
-            showWebdavHome(plugin, { filter = filter, use_cache = true, local_filter = lf, initial_scroll = sr })
         end
         grid = KbGrid:new{
             title = kbsettings.getShelfName(),
@@ -4873,7 +5122,7 @@ showWebdavHome = function(plugin, opts)
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
-        push_view({ kind = "webdav_home", widget = grid })
+        push_view({ kind = "webdav_home", widget = grid, filter = filter, refresh_cb = reopen_home })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         apply_initial_view_state(grid, opts)
@@ -5079,7 +5328,7 @@ showCloudImport = function(plugin, opts)
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
-        push_view({ kind = "cloud_import", widget = grid })
+        push_view({ kind = "cloud_import", widget = grid, refresh_cb = reopen })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         if opts.initial_scroll and opts.initial_scroll > 0 then
@@ -5147,16 +5396,21 @@ function kbpages.showHome(plugin, opts)
                 end
             end
             if #on_deck == 0 and #dedup == 0 then
-                dismiss_loading_page()
-                UIManager:show(InfoMessage:new{ text = _("Kavita 中还没有可显示的系列"), timeout = 3 })
-                return
+                base = {
+                    on_deck = {},
+                    recent = {},
+                    libraries = libraries,
+                    source = (source1 == "Kavita API" or source2 == "Kavita API") and "Kavita API" or "OPDS",
+                    empty = true,
+                }
+            else
+                base = {
+                    on_deck = on_deck,
+                    recent = dedup,
+                    libraries = libraries,
+                    source = (source1 == "Kavita API" or source2 == "Kavita API") and "Kavita API" or "OPDS",
+                }
             end
-            base = {
-                on_deck = on_deck,
-                recent = dedup,
-                libraries = libraries,
-                source = (source1 == "Kavita API" or source2 == "Kavita API") and "Kavita API" or "OPDS",
-            }
             kbpages._home_cache = base
         end
 
@@ -5164,6 +5418,7 @@ function kbpages.showHome(plugin, opts)
         local sort_options = HOME_SORTS
         local sort_mode = kbsettings.getSortMode(sort_context)
         local items, n_on, n_recent = build_home_items(base, sort_mode)
+        local has_content = #items > 0
         if kbsettings.getShowStatsHome() then
             table.insert(items, 1, {
                 kind = "custom",
@@ -5184,14 +5439,20 @@ function kbpages.showHome(plugin, opts)
                 get_items = function() return grid and grid.items or items end,
             }
         end
-        local function reopen()
+        local function reopen(keep_scroll)
             local lf = grid and grid.local_filter or nil
-            local sr = grid and grid_scroll_ratio(grid) or nil
+            local sr = (keep_scroll and grid) and grid_scroll_ratio(grid) or nil
             if grid and not grid._closing then
                 forget(grid)
                 UIManager:close(grid)
             end
             kbpages.showHome(plugin, { use_cache = true, local_filter = lf, initial_scroll = sr })
+        end
+        if not has_content then
+            items[#items + 1] = remote_empty_entry(plugin, function()
+                kbpages._home_cache = nil
+                reopen(false)
+            end)
         end
         grid = KbGrid:new{
             title = kbsettings.getShelfName(),
@@ -5218,13 +5479,13 @@ function kbpages.showHome(plugin, opts)
             sort_cb = function()
                 kbpages.showSortDialog(_("书架排序"), sort_options, sort_mode, function(v)
                     kbsettings.setSortMode(sort_context, v)
-                    reopen()
+                    reopen(false)
                 end)
             end,
             view_text = kbpages.view_label(),
             view_cb = function()
                 kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
-                reopen()
+                reopen(true)
             end,
             meta_text_cb = function(e)
                 if e and e.kind == "series" then
@@ -5258,7 +5519,7 @@ function kbpages.showHome(plugin, opts)
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
-        push_view({ kind = "home", widget = grid })
+        push_view({ kind = "home", widget = grid, refresh_cb = function() reopen(false) end })
         UIManager:show(grid)
         kbpages._dev_last_grid = grid
         apply_initial_view_state(grid, opts)
@@ -5629,8 +5890,8 @@ function kbpages.showStatsMenu(plugin, grid, on_back)
                         kbsettings.setShowStatsHome(not kbsettings.getShowStatsHome())
                         UIManager:close(dialog)
                         UIManager:show(InfoMessage:new{
-                            text = kbsettings.getShowStatsHome() and _("首页阅读概览已开启（下次打开书架生效）") or _("首页阅读概览已关闭（下次打开书架生效）"),
-                            timeout = 3,
+                            text = kbsettings.getShowStatsHome() and _("首页阅读概览已开启") or _("首页阅读概览已关闭"),
+                            timeout = TIMEOUT_SUCCESS,
                         })
                     end,
                 },
@@ -5669,85 +5930,68 @@ end
 
 function kbpages.showHomeMenu(plugin, grid)
     local dialog
+    local function reload_home()
+        kbpages.closeAll()
+        kbpages.showHome(plugin)
+    end
     local src = kbpages._home_cache and kbpages._home_cache.source or kbapi.mode_name()
-    local buttons = source_menu_buttons({
-            {
-                {
-                    text = _("刷新书架"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if not guardOnlineAction("remote_refresh") then return end
-                        kbpages.closeAll()
-                        kbpages.showHome(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("搜索…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if guardOnlineAction("search") then
-                            kbpages.openKavitaSearchDialog(plugin)
-                        end
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("过滤当前列表…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("云同步…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        enterCloudImport(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("阅读统计与目标…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        kbpages.showStats(plugin)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("设置…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        plugin:showSettingsDialog(function()
-                            kbpages.closeAll()
-                            kbpages.openBookshelf(plugin)
-                        end)
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("同步说明…"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        plugin:showKosyncHelp()
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("关闭"),
-                    callback = function() UIManager:close(dialog) end,
-                },
-            },
-        }, grid)
+    local rows = {}
+    -- 逐项追加：refresh_rows 非末位展开会被截断，不能用 { unpack(...), ... }
+    for _, r in ipairs(refresh_rows(plugin, dialog, grid, reload_home)) do
+        rows[#rows + 1] = r
+    end
+    rows[#rows + 1] = { {
+        text = _("搜索…"),
+        callback = function()
+            UIManager:close(dialog)
+            if guardOnlineAction("search") then
+                kbpages.openKavitaSearchDialog(plugin)
+            end
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("过滤当前列表…"),
+        callback = function()
+            UIManager:close(dialog)
+            if grid and grid.openLocalFilterDialog then grid:openLocalFilterDialog() end
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("云同步目录…"),
+        callback = function()
+            UIManager:close(dialog)
+            enterCloudImport(plugin)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("阅读统计与目标…"),
+        callback = function()
+            UIManager:close(dialog)
+            kbpages.showStats(plugin)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("设置…"),
+        callback = function()
+            UIManager:close(dialog)
+            plugin:showSettingsDialog(function()
+                kbpages.closeAll()
+                kbpages.openBookshelf(plugin)
+            end)
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("同步说明…"),
+        callback = function()
+            UIManager:close(dialog)
+            plugin:showKosyncHelp()
+        end,
+    } }
+    rows[#rows + 1] = { {
+        text = _("关闭"),
+        callback = function() UIManager:close(dialog) end,
+    } }
+    local buttons = source_menu_buttons(rows, grid)
     dialog = ButtonDialog:new{
         title = T(_("%1 · 数据源：%2"), kbsettings.getShelfName(), src),
         buttons = buttons,
@@ -5862,7 +6106,7 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                 if not f then
                     UIManager:show(InfoMessage:new{
                         text = T(_("加载失败：%1"), e or _("未知错误")),
-                        timeout = 4,
+                        timeout = TIMEOUT_ERROR,
                     })
                     return nil
                 end
@@ -5889,6 +6133,12 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                 use_cache = use_cache,
                 local_filter = lf,
             })
+        end
+        if #items == 0 then
+            items[#items + 1] = remote_empty_entry(plugin, function()
+                kbpages._lib_cache[cache_key] = nil
+                reopen(false)
+            end)
         end
         grid = KbGrid:new{
             title = library_item.text,
@@ -5929,10 +6179,8 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
                     -- 否则 reopen(true) 继续命中旧缓存，排序会静默失效。
                     if cache and cache.mode == "lazy" then
                         kbpages._lib_cache[cache_key] = nil
-                        reopen(false)
-                    else
-                        reopen(true)
                     end
+                    reopen(false)
                 end)
             end,
             view_text = kbpages.view_label(),
@@ -5983,7 +6231,7 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
         }
         kbpages._dev_last_grid = grid
         remember(grid)
-        push_view({ kind = "library", widget = grid, library = library_item, libraries = libraries })
+        push_view({ kind = "library", widget = grid, library = library_item, libraries = libraries, refresh_cb = function() reopen(false) end })
         UIManager:show(grid)
         apply_initial_view_state(grid, { local_filter = opts.local_filter, initial_scroll = initial_scroll })
         if plugin._dev_select_n then
@@ -6069,33 +6317,9 @@ function kbpages.openSeries(plugin, series_item, opts)
                 table.insert(valid, b)
             end
         end
-        if #valid == 0 then
-            UIManager:show(InfoMessage:new{
-                text = _("这个系列里没有可下载的文件"),
-                timeout = 3,
-            })
-            return
-        end
+        -- 空系列 / 单卷系列都进入卷册页：页内主按钮即可打开，空态卡片提供「重新加载 / 设置」出口
         local title = series_item.text or _("系列")
         local skey = kbpages.seriesKeyFor(series_item, opts)
-        if #valid == 1 then
-            -- 单本系列：点封面直接下载并打开
-            local nav_opts = {}
-            for k, v in pairs(opts or {}) do nav_opts[k] = v end
-            nav_opts.series_key = skey
-            nav_opts.chapter_context = {
-                series_title = title,
-                series_item = series_item,
-                series_id = extract_series_id(series_item),
-                series_key = skey,
-                books = valid,
-                index = 1,
-                book = valid[1],
-                label = chapter_display_title(title, valid[1].text),
-            }
-            kbpages.downloadAndOpen(plugin, title, valid[1], nav_opts)
-            return
-        end
         kbpages.showSeriesMenu(plugin, title, series_item, valid, opts)
     end)
 end
@@ -6195,6 +6419,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     end
 
     local function refresh_entry(entry)
+        if not (entry and entry.kind == "book" and entry.book) then return end
         local existing_path = kbpages.resolveExistingBookPath(title, entry.book, skey, opts)
         if existing_path then
             entry.local_path = existing_path
@@ -6217,14 +6442,134 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
 
     for _, e in ipairs(entries) do
         refresh_entry(e)
-        e.callback = function()
-            kbpages.downloadAndOpen(plugin, title, e.book, {
-                grid = opts.grid, cell = opts.cell, entry = opts.entry,
-                series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
-                book_entry = e,
-                chapter_context = chapter_context_for(e),
-            })
+        if e.kind == "book" then
+            e.callback = function()
+                kbpages.downloadAndOpen(plugin, title, e.book, {
+                    grid = opts.grid, cell = opts.cell, entry = opts.entry,
+                    series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
+                    book_entry = e,
+                    chapter_context = chapter_context_for(e),
+                })
+            end
         end
+    end
+
+    -- 在读卷册（继续阅读）与全部未下载卷册：用于顶部快捷入口
+    local continue_entry
+    for _, e in ipairs(entries) do
+        if e.kind == "book" and e.book and e.book.is_continue then continue_entry = e break end
+    end
+    local download_all = {}
+    for _, e in ipairs(entries) do
+        if e.kind == "book" and not kbpages.isValidLocalFile(e.local_path) then
+            download_all[#download_all + 1] = e
+        end
+    end
+    -- 前向声明：顶部按钮/空态行回调在控件与 reopen 定义前构造，统一捕获这些 upvalue
+    local page
+    local reopen
+    -- 列表视图不渲染 custom build 条目：用一条纯菜单行作为顶部「继续阅读」入口（点击直达在读卷册）
+    local continue_row
+    if continue_entry then
+        continue_row = {
+            kind = "book",
+            text = T(_("继续阅读：%1"), continue_entry.text),
+            book = continue_entry.book,
+            local_path = continue_entry.local_path,
+            _continue_jump = true,
+            callback = continue_entry.callback,
+        }
+    end
+
+    -- 顶部快捷入口（仅网格视图渲染；列表视图不支持 custom build 条目）
+    local top_entries = {}
+    if continue_entry then
+        top_entries[#top_entries + 1] = {
+            kind = "custom",
+            build = function()
+                return Button:new{
+                    text = T(_("继续阅读：%1"), continue_entry.text),
+                    text_font_size = 14,
+                    bordersize = 1,
+                    radius = px(16),
+                    padding_h = px(18),
+                    padding_v = px(8),
+                    margin = 0,
+                    callback = function()
+                        if continue_entry.callback then continue_entry.callback() end
+                    end,
+                }
+            end,
+        }
+    end
+    if #download_all > 0 then
+        top_entries[#top_entries + 1] = {
+            kind = "custom",
+            build = function()
+                return Button:new{
+                    text = T(_("下载全部未下载（%1）"), #download_all),
+                    text_font_size = 14,
+                    bordersize = 1,
+                    radius = px(16),
+                    padding_h = px(18),
+                    padding_v = px(8),
+                    margin = 0,
+                    callback = function()
+                        kbpages.confirmDownloadVolumes(page, download_all, title, function()
+                            for _, e in ipairs(entries) do refresh_entry(e) end
+                            if page and page.refreshRows then
+                                page:refreshRows()
+                            elseif page and page.refreshLocalStatus then
+                                page:refreshLocalStatus()
+                            end
+                            refresh_parent_grid()
+                        end, skey, opts)
+                    end,
+                }
+            end,
+        }
+    end
+    local display_entries = {}
+    for _, e in ipairs(top_entries) do display_entries[#display_entries + 1] = e end
+    for _, e in ipairs(entries) do display_entries[#display_entries + 1] = e end
+    local list_entries = {}
+    if continue_row then list_entries[#list_entries + 1] = continue_row end
+    if #entries == 0 then
+        -- 列表视图不渲染 custom build 卡片：用普通文本行作为空态提示 + 重新加载 / 设置… 出口
+        list_entries[#list_entries + 1] = {
+            kind = "book",
+            text = _("这个系列里没有可下载的文件"),
+            _continue_jump = true,
+        }
+        list_entries[#list_entries + 1] = {
+            kind = "book",
+            text = _("重新加载"),
+            _continue_jump = true,
+            callback = function() reopen() end,
+        }
+        list_entries[#list_entries + 1] = {
+            kind = "book",
+            text = _("设置…"),
+            _continue_jump = true,
+            callback = function()
+                if plugin and plugin.showSettingsDialog then
+                    plugin:showSettingsDialog(function()
+                        kbpages.closeAll()
+                        kbpages.openBookshelf(plugin)
+                    end)
+                end
+            end,
+        }
+    else
+        if #download_all > 0 then
+            list_entries[#list_entries + 1] = {
+                kind = "book",
+                text = T(_("下载全部未下载（%1）"), #download_all),
+                _continue_jump = true,
+                _download_all_row = true,
+            }
+        end
+        for _, e in ipairs(entries) do list_entries[#list_entries + 1] = e end
     end
 
     local function refresh_parent_grid()
@@ -6233,8 +6578,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         end
     end
 
-    local page
-    local function reopen()
+    function reopen()
         local keep_page = page and page.onGotoPage and page.page or nil
         local keep_scroll = (page and not page.onGotoPage) and grid_scroll_ratio(page) or nil
         if page and not page._closing then
@@ -6247,12 +6591,27 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         next_opts.initial_scroll = keep_scroll
         kbpages.showSeriesMenu(plugin, title, series_item, books, next_opts)
     end
+    if #entries == 0 then
+        -- 空态卡片仅网格视图渲染；列表视图的普通空态行已在 list_entries 中构造
+        local empty_entry = remote_empty_entry(plugin, function() reopen() end)
+        entries[#entries + 1] = empty_entry
+        display_entries[#display_entries + 1] = empty_entry
+    end
     local function show_volume_hold_menu(holder, item, is_list_menu)
         if holder.selection_mode or not (item and item.book) then
             return true
         end
         local local_path = item.local_path
+        local is_local = local_path and util.pathExists(local_path) or false
         local dialog
+        local function launch(force)
+            UIManager:close(dialog)
+            kbpages.downloadAndOpen(plugin, title, item.book, {
+                force = force or nil, grid = opts.grid, cell = opts.cell, entry = opts.entry,
+                series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
+                book_entry = item, chapter_context = chapter_context_for(item),
+            })
+        end
         local buttons = {
             {
                 {
@@ -6267,34 +6626,15 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                     end,
                 },
             },
-            {
-                {
-                    text = _("下载并打开"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        kbpages.downloadAndOpen(plugin, title, item.book, {
-                            grid = opts.grid, cell = opts.cell, entry = opts.entry,
-                            series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
-                            book_entry = item, chapter_context = chapter_context_for(item),
-                        })
-                    end,
-                },
-            },
-            {
-                {
-                    text = _("重新下载并打开"),
-                    callback = function()
-                        UIManager:close(dialog)
-                        kbpages.downloadAndOpen(plugin, title, item.book, {
-                            force = true, grid = opts.grid, cell = opts.cell, entry = opts.entry,
-                            series_key = skey, ambiguous_titles = opts.ambiguous_titles, get_items = opts.get_items,
-                            book_entry = item, chapter_context = chapter_context_for(item),
-                        })
-                    end,
-                },
-            },
         }
-        if local_path and util.pathExists(local_path) then
+        if is_local then
+            -- 已下载：打开 / 重新下载并打开 / 删除本地文件；不再重复出现「下载并打开」
+            buttons[#buttons + 1] = {
+                { text = _("打开"), callback = function() launch(false) end },
+            }
+            buttons[#buttons + 1] = {
+                { text = _("重新下载并打开"), callback = function() launch(true) end },
+            }
             table.insert(buttons, {
                 {
                     text = _("删除本地文件"),
@@ -6303,7 +6643,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                         -- 删除不可恢复：与多选删除一致，先二次确认，确认后才删
                         local confirm_dlg
                         confirm_dlg = ConfirmBox:new{
-                            text = T(_("将删除 %1 个卷册的本地文件（不影响远端服务器），确定？"), 1),
+                            text = T(_("删除《%1》的本地文件？阅读进度与书签也会一并删除，不影响远端服务器。"), item.text),
                             ok_text = _("删除"),
                             ok_callback = function()
                                 UIManager:close(confirm_dlg)
@@ -6329,6 +6669,10 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                     end,
                 },
             })
+        else
+            buttons[#buttons + 1] = {
+                { text = _("下载并打开"), callback = function() launch(false) end },
+            }
         end
         table.insert(buttons, {
             {
@@ -6336,8 +6680,9 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                 callback = function() UIManager:close(dialog) end,
             },
         })
+        local title_text = is_local and (item.text .. " · " .. _("已下载")) or item.text
         dialog = ButtonDialog:new{
-            title = item.text,
+            title = title_text,
             buttons = buttons,
         }
         UIManager:show(dialog)
@@ -6347,7 +6692,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         kbpages.showSortDialog(_("卷册排序"), sort_options, sort_mode, function(v)
             kbsettings.setSortMode(sort_context, v)
             reopen()
-        end)
+        end, _("智能排序：在读卷册置顶，已下载 / 已读优先"))
     end
     local function view_cb()
         kbsettings.setViewMode(kbsettings.getViewMode() == "list" and "grid" or "list")
@@ -6358,8 +6703,8 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         local menu
         menu = KbGrid.KbListMenu:new{
             title = title,
-            subtitle = T(_("共 %1 本"), #books),
-            item_table = entries,
+            subtitle = T(_("共 %1 项"), #books),
+            item_table = list_entries,
             is_popout = false,
             is_borderless = true,
             title_bar_fm_style = true,
@@ -6374,7 +6719,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         menu.sel_download_cb = function(m)
             local sel = {}
             for _, e in ipairs(m.item_table) do
-                if m.sel_selected and m.sel_selected[e] then
+                if not e._continue_jump and m.sel_selected and m.sel_selected[e] then
                     sel[#sel + 1] = e
                 end
             end
@@ -6389,7 +6734,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         menu.sel_delete_cb = function(m)
             local sel = {}
             for _, e in ipairs(m.item_table) do
-                if m.sel_selected and m.sel_selected[e] then
+                if not e._continue_jump and m.sel_selected and m.sel_selected[e] then
                     sel[#sel + 1] = e
                 end
             end
@@ -6398,6 +6743,17 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                 m:refreshRows()
                 refresh_parent_grid()
             end)
+        end
+        for _, e in ipairs(menu.item_table) do
+            if e._download_all_row then
+                e.callback = function()
+                    kbpages.confirmDownloadVolumes(menu, download_all, title, function()
+                        for _, x in ipairs(entries) do refresh_entry(x) end
+                        if menu.refreshRows then menu:refreshRows() end
+                        refresh_parent_grid()
+                    end, skey, opts)
+                end
+            end
         end
         if plugin._dev_list_page then
             local p = plugin._dev_list_page
@@ -6417,7 +6773,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         menu.close_callback = function() forget(menu) end
         page = menu
         remember(menu)
-        push_view({ kind = "series", widget = menu, title = title, series_item = series_item, books = books })
+        push_view({ kind = "series", widget = menu, title = title, series_item = series_item, books = books, refresh_cb = reopen })
         kbpages._dev_last_menu = menu
         UIManager:show(menu)
         if opts.initial_page and tonumber(opts.initial_page) and tonumber(opts.initial_page) > 1 then
@@ -6436,9 +6792,10 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     local grid
     grid = KbGrid:new{
         title = title,
-        subtitle = T(_("共 %1 本"), #books),
-        item_table = entries,
+        subtitle = T(_("共 %1 项"), #books),
+        item_table = display_entries,
         view_mode = "grid",
+        enable_local_filter = #books >= 20,
         sort_text = kbpages.sort_label(sort_options, sort_mode),
         sort_cb = sort_cb,
         view_text = kbpages.view_label(),
@@ -6492,7 +6849,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
     }
     page = grid
     remember(grid)
-    push_view({ kind = "series", widget = grid, title = title, series_item = series_item, books = books })
+    push_view({ kind = "series", widget = grid, title = title, series_item = series_item, books = books, refresh_cb = reopen })
     if plugin._dev_list_page then
         plugin._dev_list_page = nil
     end
