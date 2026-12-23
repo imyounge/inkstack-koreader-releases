@@ -3,13 +3,13 @@
   "app": "KavitaBooks",
   "name": "Kavita Books (KOReader)",
   "version": "0.1.5",
-  "version_code": 512475,
-  "version_name": "0.1.5-nightly.20261223",
+  "version_code": 512476,
+  "version_name": "0.1.5-nightly.20261224",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-22T22:39:00+00:00",
-  "notes": "Nightly build 0.1.5-nightly.20261223 (version_code 512475) · main@a4a4be8\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
-  "files_base": "files/0.1.5-nightly.20261223",
+  "published_at": "2026-12-23T22:27:31+00:00",
+  "notes": "Nightly build 0.1.5-nightly.20261224 (version_code 512476) · main@a4a4be8\n\n自动构建的尝鲜版本，跟随 main 分支，可能不稳定或包含未完成改动；在插件设置 → 检查更新 中切回稳定通道不会降级：当前 Nightly 版本号高于稳定版，插件不会安装更旧的稳定版，会继续保留当前 Nightly 版本；下一个稳定版发布后，检查更新会提示升级到稳定版（只提示，不会自动安装）；想立刻回到当前稳定版只能手动用稳定版 zip 重装插件覆盖插件目录，插件设置、阅读进度与已下载书籍不受影响。",
+  "files_base": "files/0.1.5-nightly.20261224",
   "total_size": 957029,
   "files": [
     {
@@ -125,7 +125,7 @@
     {
       "path": "main.lua",
       "size": 108193,
-      "sha256": "dc1c962d18492de34a10d7dc8c8210ea9a3398b4f11ae1f683ef0419d6578391"
+      "sha256": "178c0eb46b33f1c5b82e5b2e47d614a95b7f607830c95166b6b978bc6d5ce9c4"
     },
     {
       "path": "icons/cloud.svg",
@@ -144,6 +144,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 248846,
-  "zip_sha256": "c887c81e97e466dc0e3ce288f766398e67bb69a03c1e810c545f0c4d797ddfaf"
+  "zip_size": 248845,
+  "zip_sha256": "363d1688e922edfca617257512f6ab62860e4772a13158b56cbe5a03f18fd432"
 }
