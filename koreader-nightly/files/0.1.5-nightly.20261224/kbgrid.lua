@@ -183,7 +183,9 @@ end
 local function make_check_widget(selected, d)
     if selected then
         -- 选中：单层实心黑圆（外径 d，与未选圆外径一致）+ 居中白色粗勾；无白圈 / 外描边 / 多层同心圆
-        local icon_d = math.max(8, math.floor(d * 0.74))
+        -- 图标不压 alpha：按默认先压白底缓存，blit 后整体反色，得到黑底白勾；
+        -- icon_d ≤ 0.70d 保证反色方块的四角落在圆内（方角距中心 = 0.70/2·√2·d ≈ 0.495d ≤ d/2）。
+        local icon_d = math.max(8, math.floor(d * 0.70))
         return FrameContainer:new{
             bordersize = 0,
             margin = 0, padding = 0,
@@ -191,7 +193,7 @@ local function make_check_widget(selected, d)
             radius = math.floor(d / 2),
             CenterContainer:new{
                 dimen = Geom:new{ x = 0, y = 0, w = d, h = d },
-                IconWidget:new{ icon = "check", width = icon_d, height = icon_d, invert = true, alpha = true },
+                IconWidget:new{ icon = "check", width = icon_d, height = icon_d, invert = true },
             },
         }
     end

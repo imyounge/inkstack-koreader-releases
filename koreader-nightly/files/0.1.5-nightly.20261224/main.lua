@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.5-nightly.20261224"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 512476
+local PLUGIN_VERSION_CODE = 514118
 
 -- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s
 local TIMEOUT_SUCCESS = 3
@@ -151,6 +151,21 @@ local function startup_bookshelf_allowed(plugin)
     return true
 end
 
+-- 外部以「目录路径」作为启动参数打开 KOReader（如「打开文件夹」意图 / 命令行 koreader /path/to/dir）时，
+-- FileManager 停在该目录，此时跳过一次性自动进入墨栈，避免盖住用户指定的目录。
+local function startup_launched_with_directory()
+    local argv = rawget(_G, "arg")
+    if type(argv) ~= "table" then return false end
+    for _, a in ipairs(argv) do
+        if type(a) == "string" and a ~= "" and a ~= "-" and a:sub(1, 2) ~= "--" then
+            local path = a:match("^file://(.*)$") or a
+            local ok_attr, mode = pcall(lfs.attributes, path, "mode")
+            if ok_attr and mode == "directory" then return true end
+        end
+    end
+    return false
+end
+
 function KavitaBooks:init()
     logger.info("KavitaBooks: init", self.ui and self.ui.document and "reader" or "filemanager")
     -- 记录 ReaderUI 打开的书文件：用于区分「从 Kavita 打开的书」与用户从别处打开的另一本书
@@ -185,6 +200,7 @@ function KavitaBooks:init()
     if self.ui and not self.ui.document
             and not fm_restoring
             and os.getenv("KAVITA_DEV_AUTOSHOW") ~= "1"
+            and not startup_launched_with_directory()
             and not package.loaded["kavitabooks_startup_autoopen_done"]
             and kbsettings.getAutoOpenOnStartup() then
         package.loaded["kavitabooks_startup_autoopen_done"] = true

@@ -1138,6 +1138,42 @@ function kbpages.noteReaderClosed(closed_file, progress)
     end
 end
 
+-- 联网门禁直通：opts.offline_restore=true 且当前离线时，跳过 NetworkMgr 直接以缓存渲染；
+-- 其余路径保持原 runWhenConnected 语义（在线立即回调，离线由其 beforeWifiAction 接管）。
+local function gated(opts, fn)
+    if opts and opts.offline_restore and not kboffline.checkConnectivity() then
+        fn()
+    else
+        NetworkMgr:runWhenConnected(fn)
+    end
+end
+
+-- 断网恢复时，该快照页能否仅凭本地缓存 / 快照自带数据直接渲染（不发起网络请求）。
+local function offline_restorable(snap)
+    if not snap then return false end
+    if snap.kind == "offline_local" then return true end
+    -- 搜索结果与系列卷册数据由快照自带，离线可直接重建
+    if snap.kind == "kavita_search" then return true end
+    if snap.kind == "series" and snap.series_item and snap.books then return true end
+    if snap.kind == "home" then return kbpages._home_cache ~= nil end
+    if snap.kind == "library" and snap.library then
+        local cache_key = "lib_" .. tostring(snap.library.id)
+        return kbpages._lib_cache ~= nil and kbpages._lib_cache[cache_key] ~= nil
+    end
+    if snap.kind == "opds_home" then return kbpages._gopds_home_cache ~= nil end
+    if snap.kind == "opds_feed" and snap.url then
+        local cache_key = (kbgopds.getRootUrl() or "") .. "|" .. snap.url
+        return kbpages._gopds_feed_cache ~= nil and kbpages._gopds_feed_cache[cache_key] ~= nil
+    end
+    if snap.kind == "webdav_home" then return kbpages._webdav_home_cache ~= nil end
+    if snap.kind == "webdav_dir" and snap.relpath then
+        local cache_key = kbwebdav.getRootUrl() .. "|" .. snap.relpath
+        return kbpages._webdav_dir_cache ~= nil and kbpages._webdav_dir_cache[cache_key] ~= nil
+    end
+    -- cloud_import 等在线专属页离线无法渲染，退回本地兜底页
+    return false
+end
+
 -- 按快照依次重建页面栈：首页→资料库→卷册；上层关闭后自然露出下层
 local function restore_view_stack(plugin, snapshot, idx, parent_grid)
     snapshot = snapshot or {}
@@ -1147,19 +1183,39 @@ local function restore_view_stack(plugin, snapshot, idx, parent_grid)
     local function proceed(widget)
         restore_view_stack(plugin, snapshot, idx + 1, widget or parent_grid)
     end
-    if snap.kind == "home" then
-        kbpages.showHome(plugin, {
-            use_cache = true,
+    -- 断网分流：不等 runWhenConnected、不弹「是否打开 Wi-Fi」确认框；可离线缓存渲染的页面直接重建，
+    -- 无缓存可渲染的在线专属页退回本地兜底页。
+    local offline = not kboffline.checkConnectivity()
+    if offline and not offline_restorable(snap) then
+        kbpages.showLocalFallback(plugin, {
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
             on_shown = proceed,
         })
+        return
+    end
+    local offline_opts = offline and { offline_restore = true } or nil
+    local function merge_opts(extra)
+        local opts = {}
+        if offline_opts then opts.offline_restore = true end
+        if type(extra) == "table" then
+            for k, v in pairs(extra) do opts[k] = v end
+        end
+        return opts
+    end
+    if snap.kind == "home" then
+        kbpages.showHome(plugin, merge_opts({
+            use_cache = true,
+            initial_scroll = snap.scroll,
+            local_filter = snap.local_filter,
+            on_shown = proceed,
+        }))
     elseif snap.kind == "library" and snap.library then
-        kbpages.showLibrary(plugin, parent_grid, snap.library, snap.libraries or { snap.library }, snap.scroll, {
+        kbpages.showLibrary(plugin, parent_grid, snap.library, snap.libraries or { snap.library }, snap.scroll, merge_opts({
             use_cache = true,
             local_filter = snap.local_filter,
             on_shown = proceed,
-        })
+        }))
     elseif snap.kind == "kavita_search" and snap.query then
         kbpages.showKavitaSearchResults(plugin, snap.query, snap.items or {}, {
             source = snap.source,
@@ -1181,38 +1237,38 @@ local function restore_view_stack(plugin, snapshot, idx, parent_grid)
             on_shown = proceed,
         })
     elseif snap.kind == "opds_home" then
-        kbpages.showGenericHome(plugin, {
+        kbpages.showGenericHome(plugin, merge_opts({
             use_cache = true,
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
             on_shown = proceed,
-        })
+        }))
     elseif snap.kind == "opds_feed" and snap.url then
-        kbpages.showGenericFeed(plugin, snap.url, {
+        kbpages.showGenericFeed(plugin, snap.url, merge_opts({
             title = snap.title,
             nav_item = snap.nav_item,
             use_cache = true,
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
             on_shown = proceed,
-        })
+        }))
     elseif snap.kind == "webdav_home" then
-        showWebdavHome(plugin, {
+        showWebdavHome(plugin, merge_opts({
             use_cache = true,
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
             filter = snap.filter,
             on_shown = proceed,
-        })
+        }))
     elseif snap.kind == "webdav_dir" and snap.relpath then
-        showWebdavDir(plugin, snap.relpath, {
+        showWebdavDir(plugin, snap.relpath, merge_opts({
             title = snap.title,
             use_cache = true,
             initial_scroll = snap.scroll,
             local_filter = snap.local_filter,
             filter = snap.filter,
             on_shown = proceed,
-        })
+        }))
     elseif snap.kind == "cloud_import" then
         showCloudImport(plugin, {
             initial_scroll = snap.scroll,
@@ -1438,10 +1494,6 @@ function kbpages.handleDocumentClosed(closed_file)
                 end
                 return
             end
-            return_state = nil
-            if not closed_file or (reading_session and reading_session.path == closed_file) then
-                reading_session = nil
-            end
             local snap = st.snapshot or {}
             logger.info("KavitaBooks: restoring bookshelf after closing book, views=" .. tostring(#snap), describe_snapshot(snap))
             local ok, err = pcall(function()
@@ -1452,6 +1504,12 @@ function kbpages.handleDocumentClosed(closed_file)
                     restore_view_stack(fm_plugin, snap, 1)
                 end
             end)
+            -- 恢复真正开始（首个页面已调度）后再清返回状态：等待联网 / 弹窗期间不能提前清，
+            -- 否则取消 Wi-Fi 后就再没有回调把书架恢复出来。
+            return_state = nil
+            if not closed_file or (reading_session and reading_session.path == closed_file) then
+                reading_session = nil
+            end
             if not ok then
                 logger.warn("KavitaBooks: restore bookshelf failed", tostring(err))
             end
@@ -1500,14 +1558,11 @@ local function fm_top_blocked(plugin)
     return true
 end
 
--- 执行恢复：清返回状态与对应会话，按快照重建页面栈
+-- 执行恢复：按快照重建页面栈；恢复调度出去后再清返回状态与对应会话
+-- （等待联网 / 待弹窗期间保留 return_state，取消 Wi-Fi 后仍有兜底轮询恢复）。
 local function fm_do_restore(plugin, st)
     local snap = st.snapshot or {}
     logger.info("KavitaBooks: restoring bookshelf on filemanager init, views=" .. tostring(#snap), describe_snapshot(snap))
-    return_state = nil
-    if not st.file or (reading_session and reading_session.path == st.file) then
-        reading_session = nil
-    end
     local ok, err = pcall(function()
         if #snap == 0 then
             -- 无页面快照：按当前书源重新进书架，不强行拉 Kavita 首页（口径同 handleDocumentClosed）
@@ -1516,6 +1571,10 @@ local function fm_do_restore(plugin, st)
             restore_view_stack(plugin, snap, 1)
         end
     end)
+    return_state = nil
+    if not st.file or (reading_session and reading_session.path == st.file) then
+        reading_session = nil
+    end
     if not ok then
         logger.warn("KavitaBooks: restore bookshelf failed", tostring(err))
     end
@@ -4039,7 +4098,7 @@ showGenericFeed = function(plugin, feed_url, opts)
         show_error(_("缺少 OPDS 目录地址"))
         return
     end
-    NetworkMgr:runWhenConnected(function()
+    gated(opts, function()
         local busy
         kbpages._gopds_feed_cache = kbpages._gopds_feed_cache or {}
         local cache_key = (kbgopds.getRootUrl() or "") .. "|" .. feed_url
@@ -4306,7 +4365,7 @@ end
 
 showGenericHome = function(plugin, opts)
     opts = opts or {}
-    NetworkMgr:runWhenConnected(function()
+    gated(opts, function()
         local root_url = kbgopds.getRootUrl()
         if not root_url or root_url == "" then
             dismiss_loading_page()
@@ -4744,7 +4803,7 @@ showWebdavDir = function(plugin, relpath, opts)
         showWebdavHome(plugin, opts)
         return
     end
-    NetworkMgr:runWhenConnected(function()
+    gated(opts, function()
         local root_url = kbwebdav.getRootUrl()
         if not root_url or root_url == "" then
             show_error(_("请先在设置中配置 WebDAV 根 URL"))
@@ -4986,7 +5045,7 @@ end
 
 showWebdavHome = function(plugin, opts)
     opts = opts or {}
-    NetworkMgr:runWhenConnected(function()
+    gated(opts, function()
         local root_url = kbwebdav.getRootUrl()
         if not root_url or root_url == "" then
             dismiss_loading_page()
@@ -5357,7 +5416,7 @@ end
 
 function kbpages.showHome(plugin, opts)
     opts = opts or {}
-    NetworkMgr:runWhenConnected(function()
+    gated(opts, function()
         local base = opts.use_cache and kbpages._home_cache or nil
         if not base then
             kbpages._lib_cache = {}
@@ -6022,7 +6081,7 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
     local sort_context = "library"
     local sort_options = LIBRARY_SORTS
 
-    NetworkMgr:runWhenConnected(function()
+    gated(opts, function()
         local sort_mode = kbsettings.getSortMode(sort_context)
         -- 缓存只存原始列表（与排序无关），切换排序时在本地重排，不再重新请求网络
         local cache = (opts.use_cache and kbpages._lib_cache and kbpages._lib_cache[cache_key]) or nil
