@@ -3,16 +3,148 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>墨栈 InkStack for KOReader — 更新分发</title>
+  <meta name="description" content="墨栈 InkStack KOReader 插件官方下载页：稳定版与 Nightly 插件包、在线更新清单与安装说明。">
+  <title>墨栈 InkStack — KOReader 插件下载</title>
+  <style>
+    :root { color-scheme: light dark; --bg:#f6f8fb; --card:#ffffff; --fg:#1f2328; --muted:#59636e; --border:#d8dee4; --accent:#1f6feb; --soft:#eef4ff; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --card:#161b22; --fg:#e6edf3; --muted:#9198a1; --border:#30363d; --accent:#58a6ff; --soft:#121d2f; } }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; line-height:1.65; }
+    main { max-width:880px; margin:0 auto; padding:40px 20px 56px; }
+    .hero { display:flex; gap:18px; align-items:center; margin-bottom:24px; }
+    .hero img { width:72px; height:72px; border-radius:16px; }
+    h1 { font-size:30px; margin:0 0 4px; letter-spacing:-0.02em; }
+    h2 { font-size:20px; margin:0 0 10px; }
+    h3 { font-size:16px; margin:18px 0 6px; }
+    p { margin:8px 0; }
+    .muted { color:var(--muted); font-size:14px; }
+    .nav { display:flex; flex-wrap:wrap; gap:14px; font-size:14px; margin:14px 0 26px; }
+    a { color:var(--accent); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; margin-bottom:18px; }
+    .tag { display:inline-block; font-size:12px; padding:2px 9px; border-radius:999px; background:var(--soft); color:var(--accent); margin-left:8px; vertical-align:middle; }
+    .ver { font-size:26px; font-weight:700; margin:4px 0; }
+    .btn-row { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+    .btn { display:inline-block; padding:10px 18px; border-radius:9px; font-weight:600; font-size:14px; background:var(--accent); color:#fff !important; }
+    .btn.secondary { background:transparent; color:var(--accent) !important; border:1px solid var(--border); }
+    .btn:hover { text-decoration:none; filter:brightness(0.95); }
+    pre, code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.5px; }
+    code { background:var(--soft); padding:1px 5px; border-radius:5px; }
+    pre { background:var(--soft); border:1px solid var(--border); border-radius:10px; padding:12px 14px; overflow-x:auto; white-space:pre-wrap; word-break:break-all; }
+    .notes { margin:10px 0 0; padding-left:20px; font-size:14px; color:var(--muted); }
+    .notes li { margin:4px 0; }
+    .warn { border-left:3px solid #d29922; padding-left:12px; color:var(--muted); font-size:14px; margin:12px 0; }
+    footer { margin-top:26px; font-size:12.5px; color:var(--muted); border-top:1px solid var(--border); padding-top:16px; }
+  </style>
 </head>
 <body>
-  <h1>墨栈 InkStack for KOReader — 更新分发</h1>
-  <p>本仓库只托管墨栈 InkStack KOReader 插件的构建产物与更新清单，不含源码。</p>
-  <ul>
-    <li>稳定通道清单：<a href="koreader/latest.json">koreader/latest.json</a></li>
-    <li>稳定版 zip：<a href="koreader/kavitabooks-koreader-plugin.zip">koreader/kavitabooks-koreader-plugin.zip</a></li>
-    <li>Nightly 通道清单：<a href="koreader-nightly/latest.json">koreader-nightly/latest.json</a></li>
-    <li>Nightly zip：<a href="koreader-nightly/kavitabooks-koreader-plugin.zip">koreader-nightly/kavitabooks-koreader-plugin.zip</a></li>
-  </ul>
+<main>
+  <div class="hero">
+    <h1>墨栈 InkStack</h1>
+  </div>
+  <p><strong>KOReader 插件版下载中心</strong> · 把 Kavita、OPDS 1.x 和 WebDAV 书库整合进 KOReader 书架，与墨栈 Android 客户端共享云端同步目录与进度契约。</p>
+  <nav class="nav">
+    <a href="https://github.com/imyounge/inkstack-koreader-plugin">源码仓库 GitHub</a>
+    <a href="https://github.com/imyounge/inkstack-koreader-plugin/releases">正式版 Releases 归档</a>
+    <a href="koreader/latest.json">稳定版清单 JSON</a>
+    <a href="koreader-nightly/latest.json">Nightly 清单 JSON</a>
+  </nav>
+
+  <div class="grid">
+    <section class="card">
+      <h2>稳定版 Stable <span class="tag">推荐</span></h2>
+      <div class="ver" id="stable-ver">v0.1.6</div>
+      <p class="muted" id="stable-date">发布于 2026-12-24</p>
+      <ul class="notes" id="stable-notes"></ul>
+      <div class="btn-row">
+        <a class="btn" href="koreader/kavitabooks-koreader-plugin.zip">下载稳定版 zip</a>
+        <a class="btn secondary" href="https://github.com/imyounge/inkstack-koreader-plugin/releases">历史版本</a>
+      </div>
+      <p class="muted" style="margin-top:12px">文件大小：<span id="stable-size">约 245 KB</span> · version_code：<span id="stable-code">9</span></p>
+      <details>
+        <summary class="muted">查看 zip SHA-256 校验值</summary>
+        <pre id="stable-sha">0ba9643a2c0062a2214ee2d4beee5bf3315c82a850416195ebb569ed4f9b9b40</pre>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Nightly 尝鲜版 <span class="tag">自动构建</span></h2>
+      <div class="ver" id="nightly-ver">0.1.6-nightly</div>
+      <p class="muted" id="nightly-date">每日跟随源码 main 分支构建</p>
+      <ul class="notes" id="nightly-notes"></ul>
+      <div class="btn-row">
+        <a class="btn" href="koreader-nightly/kavitabooks-koreader-plugin.zip">下载 Nightly zip</a>
+        <a class="btn secondary" href="koreader-nightly/latest.json">Nightly 清单</a>
+      </div>
+      <p class="warn">Nightly 可能包含未完成改动。更新只提示、不自动安装；回旧稳定版不会自动降级，必要时用稳定版 zip 覆盖安装。</p>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>三步手动安装</h2>
+    <ol>
+      <li>下载上方 zip，解压得到 <code>kavitabooks.koplugin</code> 文件夹。</li>
+      <li>把整个文件夹放进 KOReader 的 <code>plugins/</code> 目录（如 macOS <code>~/Library/Application Support/koreader/plugins/</code>，Android <code>/sdcard/koreader/plugins/</code>），覆盖旧同名目录。</li>
+      <li>重启 KOReader。首次未配置书源会进入连接设置页，填入 Kavita（地址 + API Key / Auth Key）、OPDS 或 WebDAV 后进入书架；之后默认启动直达墨栈书架。</li>
+    </ol>
+    <p class="muted">覆盖安装只替换程序文件，不删除设置、阅读进度或已下载书籍。</p>
+  </section>
+
+  <section class="card">
+    <h2>旧版本需要手动升级一次吗？</h2>
+    <p>项目早期从 Kavita Books 1.x 改名为墨栈后重置为 0.x 版本线：<code>v1.6.1</code> 是带 <code>version_code</code> 的桥接版，可自动升级；以下旧客户端需手动下载上方稳定版 zip 覆盖一次：</p>
+    <ul>
+      <li><code>1.6.0</code> 及更早版本（按旧三段版本号比较，收不到 0.x 更新提示）；</li>
+      <li>早期 <code>0.1.0</code> 和 <code>0.1.1</code>–<code>0.1.3</code>（仍指向已下线的旧更新清单地址）。</li>
+    </ul>
+    <p class="muted">当前已发布稳定版 v0.1.6 的 <code>version_code</code> 为 9，线上 Nightly 已使用时间码（51 万+）。自下一稳定版起，稳定版打包同样使用高于线上所有版本的时间码，Nightly 用户可通过更新提示直接升级回新稳定版。</p>
+  </section>
+
+  <section class="card">
+    <h2>让 AI 助手一键安装</h2>
+    <p class="muted">把下面这段话发给你电脑上的 AI 助手（先只读检查环境，确认后再写入）：</p>
+    <pre id="ai-prompt">请读取并严格按这份安装说明帮我安装 KOReader 插件：
+https://raw.githubusercontent.com/imyounge/inkstack-koreader-plugin/main/skills/install-kavita-books-koreader/SKILL.md
+先只读检查环境，向我展示将写入的目录和计划后再执行，不要改动我现有的 KOReader 配置。</pre>
+  </section>
+
+  <footer>
+    <p>许可：AGPL-3.0-or-later · 本页由 GitHub Pages 托管，安装包来自公开分发仓 <code>inkstack-koreader-releases</code> 的 <code>gh-pages</code> 分支，与源码仓 Release 资产逐字节一致。</p>
+    <p>English summary: InkStack is a KOReader plugin for Kavita, generic OPDS 1.x and WebDAV libraries. Download the Stable zip above, extract <code>kavitabooks.koplugin</code> into KOReader's <code>plugins/</code> folder and restart KOReader. Legacy 1.x (&lt; 1.6.1) and early 0.1.x clients must install this zip once manually; <code>v1.6.1</code> and newer update in-app.</p>
+  </footer>
+</main>
+<script>
+(function () {
+  function fillList(elId, notes) {
+    var el = document.getElementById(elId);
+    if (!el || !notes) return;
+    var lines = String(notes).split('\n').map(function (s) { return s.replace(/^\s*-\s*/, '').trim(); }).filter(Boolean).slice(0, 4);
+    if (!lines.length) return;
+    el.textContent = '';
+    lines.forEach(function (s) {
+      var li = document.createElement('li');
+      li.textContent = s.length > 120 ? s.slice(0, 119) + '…' : s;
+      el.appendChild(li);
+    });
+  }
+  function kb(bytes) { return bytes ? (Math.round(bytes / 1024) + ' KB') : ''; }
+  fetch('koreader/latest.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
+    if (!m) return;
+    document.getElementById('stable-ver').textContent = 'v' + (m.version || '');
+    if (m.published_at) document.getElementById('stable-date').textContent = '发布日期：' + String(m.published_at).slice(0, 10);
+    document.getElementById('stable-size').textContent = kb(m.zip_size);
+    document.getElementById('stable-code').textContent = String(m.version_code || '');
+    if (m.zip_sha256) document.getElementById('stable-sha').textContent = m.zip_sha256;
+    fillList('stable-notes', m.notes);
+  }).catch(function () {});
+  fetch('koreader-nightly/latest.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
+    if (!m) return;
+    document.getElementById('nightly-ver').textContent = m.version_name || ('v' + (m.version || '') + '-nightly');
+    if (m.published_at) document.getElementById('nightly-date').textContent = '构建时间：' + String(m.published_at).slice(0, 16).replace('T', ' ');
+    fillList('nightly-notes', m.notes);
+  }).catch(function () {});
+})();
+</script>
 </body>
 </html>
