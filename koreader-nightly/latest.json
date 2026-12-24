@@ -3,11 +3,11 @@
   "app": "KavitaBooks",
   "name": "墨栈 InkStack",
   "version": "0.1.6",
-  "version_code": 515014,
+  "version_code": 515020,
   "version_name": "0.1.6-nightly.20261224",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-24T15:34:49+00:00",
+  "published_at": "2026-12-24T15:41:20+00:00",
   "notes": "墨栈 InkStack KOReader Nightly（0.1.6-nightly.20261224）\n\n本次更新内容：\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自下一稳定版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
   "files_base": "files/0.1.6-nightly.20261224",
   "total_size": 961090,
@@ -125,7 +125,7 @@
     {
       "path": "main.lua",
       "size": 108986,
-      "sha256": "3204b77351136ea3254640a79d2ed4af5437b40eba300bc782456110615bd74b"
+      "sha256": "e08d116917759f71dca3989fe88162a54f4a929eec0af7ae529177bfd2c20820"
     },
     {
       "path": "icons/cloud.svg",
@@ -145,5 +145,5 @@
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
   "zip_size": 250070,
-  "zip_sha256": "c6a739e1c2348335cd7c8a4bd89cae4eb9b0b66a82651b79ab70f6420142e049"
+  "zip_sha256": "ac94829bf34503cff823aaecd4a7d664ba1488ca465fbe7b17ef2ac9560f2e31"
 }
