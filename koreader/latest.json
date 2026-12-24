@@ -2,13 +2,13 @@
   "schema": 1,
   "app": "KavitaBooks",
   "name": "Kavita Books (KOReader)",
-  "version": "0.1.5",
-  "version_code": 8,
+  "version": "0.1.6",
+  "version_code": 9,
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-19T09:02:54+08:00",
-  "notes": "多选模式新增「**下载本地 (N)**」批量下载：系列网格 / 资料库系列网格 / 卷册列表 / 卷册网格 4 个入口；确认后只下载本机还没有的卷册，已下载的自动跳过；系列多选按钮上的 N 为**选中系列数**（不预取 feed，实际缺失卷册在确认后读取时确定）。 批量下载支持取消（保留已完成本数）、失败继续并汇总结果、哈希去重、窄屏底栏自动折两行、离线提示与拦截。 修 2 处上一版内测问题：底栏「所选没有已下载文件」误提示（无候选时改为「所选已全部下载」或按实际选择判断）、卷册多选汇总「跳过已下载 M 本」（`skipped_initial` 正确传入）。 版本：`version` 由 `0.1.4` 升为 `0.1.5`，`PLUGIN_VERSION_CODE` 由 7 递增为 8；清单 schema、路径白名单与更新机制均不变。",
-  "files_base": "files/0.1.5",
-  "total_size": 766605,
+  "published_at": "2026-12-24T20:37:10+08:00",
+  "notes": "启动直达墨栈：KOReader 启动后的首个文件管理器自动进入墨栈书架（设置 → 阅读与书架可关闭，默认开），首屏先显示「正在加载我的书架…」占位页，不再闪现 KOReader 文件管理器；仅当 SimpleUI 启动主页实际生效时才等待其主页入栈并弹出兼容提示（可一键关闭 SimpleUI 启动主页）；直接打开书籍或以目录参数启动时不抢层，根页 `×` 与返回键弹出「离开墨栈」选择框（返回 KOReader / 退出 KOReader / 取消）。 关书回书架：关闭书籍后按快照恢复回到原书架页面栈；断网或关闭 Wi-Fi 时不再弹「是否打开 Wi-Fi」，直接用本地缓存恢复，无法离线渲染的页面退回本机已下载书籍页，取消联网后仍可恢复。 多选勾选框修复：选中状态为实心黑圆 + 居中白勾，修复此前选中显示成白方块、看不到对勾的问题；未选仍为白底黑边空心圆。系列页多选精简：去掉「继续阅读」「下载全部未下载」大按钮，右上「多选」原位切换为「退出多选」，保留底部「完成」与返回键退出。 阅读性能两档：设置 → 阅读与书架新增「省内存 / 流畅」两档（墨水屏默认省内存，桌面默认流畅，切换立即生效）与只读设备内存信息行；网格/列表单元格按视口虚拟化挂载、封面按内存预算保留，大库网格内存峰值显著下降（无头基准约为基线的 17%–23%）。 界面与设置统一：首页/资料库/搜索/本机兜底/OPDS/WebDAV 工具栏统一遵循「工具栏显示搜索与过滤」开关（默认改为开启）；子页标题栏统一为左上 `☰` 功能菜单、右上返回；设置总览页返回时保持滚动位置。 系列与视图细节：系列页在进度百分比后显示「读到第 N 话 / 第 N 卷」；视图切换显示当前态；网格卡片阅读进度改为封面底部通栏进度条，封面下方直接显示书名。 版本：`version` 由 `0.1.5` 升为 `0.1.6`，`PLUGIN_VERSION_CODE` 由 8 递增为 9；清单 schema、路径白名单与更新机制均不变。 i18n 中英词条同步；README 中英文同步更新。",
+  "files_base": "files/0.1.6",
+  "total_size": 961068,
   "files": [
     {
       "path": "_meta.lua",
@@ -17,68 +17,73 @@
     },
     {
       "path": "kbapi.lua",
-      "size": 9124,
-      "sha256": "e177429ac3fb82c6d7b3f479786ca45eef15a50395a7ee50a63ac57db5721c1d"
+      "size": 9163,
+      "sha256": "ec788f9a3ffdc07c9b38b378039051469ce1d42121c5ea543f576f50a00c3d0c"
     },
     {
       "path": "kbclient.lua",
-      "size": 8435,
-      "sha256": "e1e00630343c72f3c442ff907293b0f35d5e06d02411f5ef2cf029b33ff10072"
+      "size": 9597,
+      "sha256": "4f94dd901b9669867c0b8d6d80d610c9fbd1e4b8da7f14f421bc0571e7132e2b"
     },
     {
       "path": "kbcloud.lua",
-      "size": 13264,
-      "sha256": "59af442c4696d9ae35319a49aaae3ecc0107abf9ef257c2395b3f68c400ed149"
+      "size": 14851,
+      "sha256": "d3e0d44c1b45f1055df78ebe08740044f0deec5e487c2c40cdae701af8ef7fa0"
     },
     {
       "path": "kbcookie.lua",
-      "size": 5071,
-      "sha256": "5c2f3519c8691b4641db8c4d7b36c5d84359e9a9fb411496286eef180bec22df"
+      "size": 5157,
+      "sha256": "b8f9f576aa98dbab610de8f4f91b2e3d9d619fb034d60f0ff40a1019cc6cface"
     },
     {
       "path": "kbcover.lua",
-      "size": 9430,
-      "sha256": "2e582c0c925ec7098e1566815c9b659ff09979746f6c34dd4c7269cf28e2987b"
+      "size": 43369,
+      "sha256": "4f5aa5496a710e88f85e04ca84f60e14eee4b8e0c827434e682ed6afd7c72ec4"
+    },
+    {
+      "path": "kbdlg.lua",
+      "size": 24634,
+      "sha256": "795c527f9d677b4d694f06bc4925428d9d76a86f8fa05aa69386b9a6e9cc7f43"
     },
     {
       "path": "kbdownload.lua",
-      "size": 22689,
-      "sha256": "19b4d8a9f2420a81e105ed430330ab791308eb4a1efd55e92e96217261b970ff"
+      "size": 24022,
+      "sha256": "8d1603b4de0c9ee58172923536c8bc4fbde9c5adc578fd4e81f99830cd44d367"
     },
     {
       "path": "kbgopds.lua",
-      "size": 20391,
-      "sha256": "50adc8bc7492bec6dad47821bc19e7c390a7af908965b6d595e39a5f91f8ffda"
+      "size": 25481,
+      "sha256": "43e52b41da9dcd23c2a809537c2e2e50afb5eb0daae9826ec5b760db6455262d"
     },
     {
       "path": "kbgrid.lua",
-      "size": 89510,
-      "sha256": "b0b61902d537a00771c69d6ba9b3e105f7b0a4d11e63e940a564c5a2b0b9e751"
+      "size": 133473,
+      "sha256": "416cbb11e0ca635fad7746b5c55e52eb22abc92dda9af76c2eb735d2132bf87e"
     },
     {
       "path": "kbi18n.lua",
-      "size": 2013,
-      "sha256": "ed04f1757895d997e698a9c35aa02cbf4246d97367cb8977760d5659e52719ec"
+      "size": 3822,
+      "sha256": "1852a4682b19aa20f89d5e55548b5c0b42c3a3838e51cfb91a86ae0847d845c5"
     },
     {
       "path": "kblocale.lua",
-      "size": 51711,
-      "sha256": "70cf6dedfcdf77573c69f5bfedc53ae2c85e76de6dc1f399c493dc90011f0a59"
+      "size": 63607,
+      "sha256": "a00c411af34dd6936bb4c0e6d90733f10e0c81a5da4bb45d368670299b96c114"
     },
     {
       "path": "kboffline.lua",
-      "size": 10038,
-      "sha256": "961a9b2ce5fb8b0b92bde98b635516262e128230c5b287b80d2fba78ef9bf74a"
+      "size": 14470,
+      "sha256": "4e476ab35fa160a3b293cc3b13c1dba8c8aa3e141737986d2bf63525c556f2c9"
     },
     {
       "path": "kbopds.lua",
-      "size": 12985,
-      "sha256": "0fe15eb9eaa7403c8f06d3f8fafca4af241957ffc1e84757240871787e6f9345"
+      "size": 17143,
+      "sha256": "7060668824eeb77e81774503af1a069924a5ae28ac2d6ef221942978da054f4c"
     },
     {
       "path": "kbpages.lua",
-      "size": 280416,
-      "sha256": "c1d062801e1f674b511606563f1fa0fe65d17fcf5bc857333441a4619b31653f"
+      "size": 290261,
+      "sha256": "dab1167e21d3687074c4e1b437e5c9dd2af0ea665847d0c62f1eb9a2720172e6"
     },
     {
       "path": "kbparser.lua",
@@ -87,13 +92,13 @@
     },
     {
       "path": "kbsettings.lua",
-      "size": 23896,
-      "sha256": "ec0dd31e61dfa99fe9a16533dd67b5f9296be6e7349b8127788719dab322cc24"
+      "size": 32152,
+      "sha256": "fbd161907dccdfff6167a45e7f2a4f8058915249f9eddbfb829001c60bf1e110"
     },
     {
       "path": "kbstats.lua",
-      "size": 9177,
-      "sha256": "41c5bbadcb5391e202fe745da3e127b527f16823b95e371f5243d4de11884de2"
+      "size": 9350,
+      "sha256": "417f8416a2369cbb84b84f0ce98aeff15d4ed388d5c4f441835d8204b4fcd093"
     },
     {
       "path": "kbupdate.lua",
@@ -107,8 +112,8 @@
     },
     {
       "path": "kbwebdavsync.lua",
-      "size": 56363,
-      "sha256": "08656cac15357fc0b38d3199574b502ca0ffeee704416b6becb9825d78f91977"
+      "size": 58943,
+      "sha256": "341047e3ce4997b24abbbe7a7cc4b8906465fe79d1ac3a5e960d85411164f9a7"
     },
     {
       "path": "kbxml.lua",
@@ -117,8 +122,8 @@
     },
     {
       "path": "main.lua",
-      "size": 69483,
-      "sha256": "71513fe677e9249fa0eca540f85d49eb7bdc8bf58cce4fa581e7e675ec30fce3"
+      "size": 108964,
+      "sha256": "ccf0a48ba8a459d18e84e831eb688d1168d934bc218c5bccf79cd12a977812bd"
     },
     {
       "path": "icons/cloud.svg",
@@ -137,6 +142,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 194268,
-  "zip_sha256": "9cc52632a3e06f849e66070b6eab7250cc490f9e2f748434b7a26a816eabd31c"
+  "zip_size": 250046,
+  "zip_sha256": "0ba9643a2c0062a2214ee2d4beee5bf3315c82a850416195ebb569ed4f9b9b40"
 }
