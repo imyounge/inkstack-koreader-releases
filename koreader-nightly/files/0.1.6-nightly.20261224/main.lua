@@ -37,7 +37,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.6-nightly.20261224"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 514843
+local PLUGIN_VERSION_CODE = 514955
 
 -- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s
 local TIMEOUT_SUCCESS = 3
