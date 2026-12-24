@@ -28,8 +28,5 @@
 
 1. 解压 zip，将得到的 `kavitabooks.koplugin` 文件夹放入 KOReader 的 `plugins/` 目录后重启 KOReader。设置文件 `settings/kavitabooks.lua` 不会被覆盖。
 2. 也可以在 KOReader 插件设置里选择「稳定」或「Nightly」通道，插件检查更新只提示、不静默安装。
-3. **旧版本迁移**：
-   - `v1.6.1` 是带 `version_code` 的桥接过渡版，可自动升级；
-   - `v1.6.0` 及更早，以及早期 `0.1.0`、`0.1.1`–`0.1.3` 客户端仍指向已失效的旧清单地址或按旧版本号比较，需手动下载稳定版 zip 覆盖一次；
-   - 当前已发布的稳定版 `0.1.6` 仍是旧 `version_code=9`；从下一个新稳定版起打包脚本使用单调递增时间码，Nightly 用户可通过应用内提示升级回稳定版。
-4. 安装指南与数据契约详情见 [源码仓 README](https://github.com/imyounge/inkstack-koreader-plugin#readme)（附 AI 一键安装 Skill 提示词）。
+3. **版本码与旧版本**：当前稳定版 `v0.1.6` 仍是旧版 `version_code=9`；从下一个稳定版起打包脚本改用单调递增时间码，Nightly 用户之后可直接通过应用内提示升级回稳定版。更早的 `1.x` 客户端与早期 `0.x`（`0.1.0` 以及 `0.1.1`–`0.1.3`）缺少 `version_code` 或更新地址已失效，需要手动下载最新稳定版 zip 覆盖安装一次；`v1.6.1` 是为该过渡保留的桥接版，完整说明见 [CHANGELOG](https://github.com/imyounge/inkstack-koreader-plugin/blob/main/CHANGELOG.md)。
+4. 安装说明与 AI 一键安装提示词见 [源码仓 README](https://github.com/imyounge/inkstack-koreader-plugin#readme)，数据契约与兼容标识见 [CONTRIBUTING.md](https://github.com/imyounge/inkstack-koreader-plugin/blob/main/CONTRIBUTING.md)。
