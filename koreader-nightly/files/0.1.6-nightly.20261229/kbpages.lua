@@ -45,6 +45,7 @@ local kbgopds = require("kbgopds")
 local kbopds = require("kbopds")
 local kbsettings = require("kbsettings")
 local kbstats = require("kbstats")
+local kbstatssync = require("kbstatssync")
 local kbupdate = require("kbupdate")
 local kbwebdav = require("kbwebdav")
 local kbwebdavsync = require("kbwebdavsync")
@@ -1129,12 +1130,18 @@ function kbpages.noteReaderClosed(closed_file, progress)
     if closed_file and progress and tonumber(progress) and tonumber(progress) >= 0.99 then
         local sess = reading_session
         if sess and sess.path == closed_file then
+            local ok_h, h = pcall(util.partialMD5, closed_file)
             kbstats.recordFinished(closed_file, {
                 title = sess.label or (sess.book and sess.book.text) or "",
                 series = sess.series_title,
                 series_id = sess.series_id,
+                vol_id = sess.vol_id,
+                doc_hash = sess.doc_hash or (ok_h and h or nil),
             })
         end
+    end
+    if kbstatssync.isEnabled() then
+        pcall(function() kbstatssync.syncNow(kbstats, { push_self = true }) end)
     end
 end
 
@@ -1697,11 +1704,17 @@ function kbpages.handleEndOfBook(plugin)
 
     -- 先记录读完（本地统计按年份/路径去重），再弹窗
     pcall(function()
+        local ok_h, h = pcall(util.partialMD5, doc_file)
         kbstats.recordFinished(doc_file, {
             title = sess.label or (sess.book and sess.book.text) or "",
             series = sess.series_title,
             series_id = sess.series_id,
+            vol_id = sess.vol_id,
+            doc_hash = sess.doc_hash or (ok_h and h or nil),
         })
+        if kbstatssync.isEnabled() then
+            pcall(kbstatssync.syncNow, kbstats, { push_self = true })
+        end
     end)
 
     -- 先移除 KOReader 内置文末弹窗，避免出现两个对话框
@@ -5846,7 +5859,7 @@ function kbpages.buildStatsEmptyWidget(menu)
     }
 end
 
-function kbpages.showStats(plugin, on_back)
+function kbpages.showStats(plugin, on_back, opts)
     local old = kbpages._stats_grid
     if old and not old._closing then
         old._reopening = true
@@ -5903,6 +5916,14 @@ function kbpages.showStats(plugin, on_back)
     kbpages._stats_grid = grid
     kbpages._dev_last_grid = grid
     UIManager:show(grid)
+    if not (opts and opts.skip_sync) and kbstatssync.isEnabled() and (os.time() - kbstatssync.getLastSyncAt() >= 60) then
+        UIManager:nextTick(function()
+            local ok = pcall(kbstatssync.syncNow, kbstats, { push_self = false, push_goals = false })
+            if ok and kbpages._stats_grid == grid and not grid._closing then
+                kbpages.showStats(plugin, on_back, { skip_sync = true })
+            end
+        end)
+    end
     return grid
 end
 
@@ -5952,6 +5973,114 @@ function kbpages.showStatsMenu(plugin, grid, on_back)
                             text = kbsettings.getShowStatsHome() and _("首页阅读概览已开启") or _("首页阅读概览已关闭"),
                             timeout = TIMEOUT_SUCCESS,
                         })
+                    end,
+                },
+            },
+            {
+                {
+                    text = (function()
+                        local m = kbsettings.getStatsSyncMode()
+                        if m == "cloud" then return _("跨设备统计同步：云同步 WebDAV") end
+                        if m == "source" then return _("跨设备统计同步：WebDAV 书源") end
+                        return _("跨设备统计同步：关闭")
+                    end)(),
+                    callback = function()
+                        UIManager:close(dialog)
+                        local m = kbsettings.getStatsSyncMode()
+                        local nxt = (m == "off") and "cloud" or ((m == "cloud") and "source" or "off")
+                        kbsettings.setStatsSyncMode(nxt)
+                        if nxt == "off" then
+                            kbstatssync.clearCache()
+                            UIManager:show(InfoMessage:new{ text = _("已关闭跨设备统计同步"), timeout = TIMEOUT_SUCCESS })
+                        else
+                            local ok, err, cnt = kbstatssync.syncNow(kbstats, { push_self = true, push_goals = true })
+                            UIManager:show(InfoMessage:new{
+                                text = ok and T(_("统计已同步（共 %1 台设备）"), (cnt or 0) + 1)
+                                    or T(_("统计同步失败：%1"), tostring(err or "")),
+                                timeout = TIMEOUT_SUCCESS,
+                            })
+                        end
+                        kbpages.showStats(plugin, on_back, { skip_sync = true })
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("立即同步统计"),
+                    enabled = kbstatssync.isEnabled(),
+                    callback = function()
+                        UIManager:close(dialog)
+                        local ok, err, cnt = kbstatssync.syncNow(kbstats, { push_self = true, push_goals = true })
+                        UIManager:show(InfoMessage:new{
+                            text = ok and T(_("统计已同步（共 %1 台设备）"), (cnt or 0) + 1)
+                                or T(_("统计同步失败：%1"), tostring(err or "")),
+                            timeout = TIMEOUT_SUCCESS,
+                        })
+                        kbpages.showStats(plugin, on_back, { skip_sync = true })
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("已同步设备管理…"),
+                    enabled = kbstatssync.isEnabled(),
+                    callback = function()
+                        UIManager:close(dialog)
+                        local shards = kbstatssync.getCachedShards()
+                        if #shards == 0 then
+                            UIManager:show(InfoMessage:new{
+                                text = _("暂无其他已同步设备"),
+                                timeout = TIMEOUT_SUCCESS,
+                            })
+                            return
+                        end
+                        local dev_dlg
+                        local dev_buttons = {}
+                        for _, shard in ipairs(shards) do
+                            local dev_name = tostring(shard.device or "InkStack")
+                            local short_id = tostring(shard.device_id or ""):sub(1, 8)
+                            local ts = tonumber(shard.updated_at) or 0
+                            local ts_str = ts > 0 and os.date("%Y-%m-%d %H:%M", ts) or "-"
+                            dev_buttons[#dev_buttons + 1] = {
+                                {
+                                    text = dev_name .. " (" .. short_id .. ") · " .. ts_str,
+                                    callback = function()
+                                        if dev_dlg then UIManager:close(dev_dlg) end
+                                        local confirm
+                                        confirm = ConfirmBox:new{
+                                            text = T(_("移除设备「%1」的远端统计分片？"), dev_name),
+                                            ok_text = _("移除"),
+                                            ok_callback = function()
+                                                UIManager:close(confirm)
+                                                local ok, err = kbstatssync.removeRemoteDevice(shard.device_id)
+                                                UIManager:show(InfoMessage:new{
+                                                    text = ok and T(_("已移除设备：%1"), dev_name)
+                                                        or T(_("移除失败：%1"), tostring(err or "")),
+                                                    timeout = TIMEOUT_SUCCESS,
+                                                })
+                                                kbpages.showStats(plugin, on_back, { skip_sync = true })
+                                            end,
+                                            cancel_text = _("取消"),
+                                            cancel_callback = function() UIManager:close(confirm) end,
+                                        }
+                                        UIManager:show(confirm)
+                                    end,
+                                },
+                            }
+                        end
+                        dev_buttons[#dev_buttons + 1] = {
+                            {
+                                text = _("关闭"),
+                                callback = function() if dev_dlg then UIManager:close(dev_dlg) end end,
+                            },
+                        }
+                        local dev_dlg_ref
+                        dev_dlg_ref = ButtonDialog:new{
+                            title = _("已同步的其他设备"),
+                            buttons = dev_buttons,
+                        }
+                        dev_dlg = dev_dlg_ref
+                        UIManager:show(dev_dlg_ref)
                     end,
                 },
             },

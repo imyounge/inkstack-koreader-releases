@@ -44,12 +44,15 @@ function kbstats.getDailyGoalMinutes()
     return v
 end
 
-function kbstats.setDailyGoalMinutes(min)
+function kbstats.setDailyGoalMinutes(min, skipTimestamp)
     min = tonumber(min)
     if not min or min <= 0 then
         get():delSetting("daily_goal_minutes")
     else
         get():saveSetting("daily_goal_minutes", clamp(min, 1, 600, 15))
+    end
+    if not skipTimestamp then
+        get():saveSetting("goals_updated_at", os.time())
     end
     get():flush()
 end
@@ -60,13 +63,27 @@ function kbstats.getYearlyGoalBooks()
     return v
 end
 
-function kbstats.setYearlyGoalBooks(n)
+function kbstats.setYearlyGoalBooks(n, skipTimestamp)
     n = tonumber(n)
     if not n or n <= 0 then
         get():delSetting("yearly_goal_books")
     else
         get():saveSetting("yearly_goal_books", clamp(n, 1, 999, 12))
     end
+    if not skipTimestamp then
+        get():saveSetting("goals_updated_at", os.time())
+    end
+    get():flush()
+end
+
+function kbstats.getGoalsUpdatedAt()
+    return math.max(0, math.floor(tonumber(get():readSetting("goals_updated_at")) or 0))
+end
+
+function kbstats.applyRemoteGoals(daily, yearly, updatedAt)
+    kbstats.setDailyGoalMinutes(daily, true)
+    kbstats.setYearlyGoalBooks(yearly, true)
+    get():saveSetting("goals_updated_at", math.max(0, math.floor(tonumber(updatedAt) or 0)))
     get():flush()
 end
 
@@ -74,6 +91,16 @@ local function read_days()
     local days = get():readSetting("days")
     if type(days) ~= "table" then days = {} end
     return days
+end
+
+function kbstats.getLocalRaw()
+    local books = get():readSetting("books")
+    if type(books) ~= "table" then books = {} end
+    return {
+        days = read_days(),
+        books = books,
+        goals_updated_at = kbstats.getGoalsUpdatedAt(),
+    }
 end
 
 local function add_seconds_to_day(day, delta)
@@ -152,6 +179,8 @@ function kbstats.recordFinished(file, info)
         title = tostring(title):sub(1, 512),
         series = series and tostring(series):sub(1, 512) or "",
         series_id = series_id and tostring(series_id):sub(1, 64) or "",
+        doc_hash = type(info.doc_hash) == "string" and info.doc_hash:lower():sub(1, 128) or "",
+        vol_id = (type(info.vol_id) == "string" or type(info.vol_id) == "number") and tostring(info.vol_id):sub(1, 128) or "",
         finished_at = now,
     }
     local new_year = os.date("%Y", now)
@@ -197,9 +226,25 @@ function kbstats.clearAll()
     current = nil
 end
 
+local function merged_source()
+    local local_days = read_days()
+    local local_books = get():readSetting("books")
+    if type(local_books) ~= "table" then local_books = {} end
+    local ok, kbstatssync = pcall(require, "kbstatssync")
+    if ok and kbstatssync then
+        local okw, kbwebdavsync = pcall(require, "kbwebdavsync")
+        local self_id = (okw and kbwebdavsync and kbwebdavsync.getDeviceId) and kbwebdavsync.getDeviceId() or ""
+        local cached = kbstatssync.getCachedShards()
+        if type(cached) == "table" and #cached > 0 then
+            return kbstatssync.mergeStats(local_days, local_books, cached, self_id)
+        end
+    end
+    return local_days, local_books
+end
+
 function kbstats.summary(now)
     now = now or os.time()
-    local days = read_days()
+    local days, all_books = merged_source()
     local today_key = date_key(now)
     local today_seconds = tonumber(days[today_key]) or 0
     local daily_goal_minutes = kbstats.getDailyGoalMinutes()
@@ -217,23 +262,23 @@ function kbstats.summary(now)
         local d = os.date("*t", monday_noon + i * 86400)
         local key = string.format("%04d-%02d-%02d", d.year, d.month, d.day)
         local sec = tonumber(days[key]) or 0
-        if sec > 0 then week_active = week_active + 1 end
+        if sec >= 60 then week_active = week_active + 1 end
         week[#week + 1] = {
             date = key,
             label = labels[i + 1] or "",
             seconds = sec,
             is_today = key == today_key,
-            done = sec > 0,
+            done = sec >= 60,
         }
     end
 
-    -- 连续阅读天数：今天有阅读从今天往前数，否则从昨天往前数
+    -- 连续阅读天数：当天累计 ≥ 1 分钟（60 秒）计为打卡，与 Apple / Android 一致
     local streak = 0
     local cursor = today_noon
-    if today_seconds <= 0 then cursor = cursor - 86400 end
+    if today_seconds < 60 then cursor = cursor - 86400 end
     for _ = 1, 3650 do
         local key = date_key(cursor)
-        if (tonumber(days[key]) or 0) > 0 then
+        if (tonumber(days[key]) or 0) >= 60 then
             streak = streak + 1
             cursor = cursor - 86400
         else
@@ -241,7 +286,16 @@ function kbstats.summary(now)
         end
     end
 
-    local year_books = kbstats.getBooksThisYear(os.date("%Y", now))
+    local year_str = os.date("%Y", now)
+    local year_books = {}
+    for _, b in ipairs(all_books) do
+        if type(b) == "table" and os.date("%Y", tonumber(b.finished_at) or 0) == year_str then
+            year_books[#year_books + 1] = b
+        end
+    end
+    table.sort(year_books, function(a, b)
+        return (tonumber(a.finished_at) or 0) > (tonumber(b.finished_at) or 0)
+    end)
     local pct = nil
     if daily_goal_seconds and daily_goal_seconds > 0 then
         pct = math.floor(today_seconds / daily_goal_seconds * 100)

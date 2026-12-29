@@ -30,6 +30,7 @@ local kbopds = require("kbopds")
 local kbpages = require("kbpages")
 local kbsettings = require("kbsettings")
 local kbstats = require("kbstats")
+local kbstatssync = require("kbstatssync")
 local kbupdate = require("kbupdate")
 local kbwebdav = require("kbwebdav")
 local kbwebdavsync = require("kbwebdavsync")
@@ -37,7 +38,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.6-nightly.20261229"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 515358
+local PLUGIN_VERSION_CODE = 521840
 
 -- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s
 local TIMEOUT_SUCCESS = 3
@@ -1307,6 +1308,11 @@ function KavitaBooks:showStatsGoalDialog(kind, on_saved)
                             end
                         end
                         UIManager:close(dialog)
+                        if kbstatssync.isEnabled() then
+                            UIManager:nextTick(function()
+                                pcall(kbstatssync.syncNow, kbstats, { push_self = false, push_goals = true })
+                            end)
+                        end
                         UIManager:show(InfoMessage:new{ text = _("已保存"), timeout = 2 })
                         if on_saved then UIManager:nextTick(on_saved) end
                     end,

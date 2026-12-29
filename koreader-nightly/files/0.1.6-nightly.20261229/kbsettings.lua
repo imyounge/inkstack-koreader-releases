@@ -764,6 +764,19 @@ function kbsettings.setShowStatsHome(on)
     get():flush()
 end
 
+-- 跨设备阅读统计同步模式："off" | "cloud" | "source"
+function kbsettings.getStatsSyncMode()
+    local v = get():readSetting("stats_sync_mode")
+    if v == "cloud" or v == "source" then return v end
+    return "off"
+end
+
+function kbsettings.setStatsSyncMode(mode)
+    if mode ~= "cloud" and mode ~= "source" then mode = "off" end
+    get():saveSetting("stats_sync_mode", mode)
+    get():flush()
+end
+
 -- 工具栏是否显示「在线搜索 / 本地过滤」胶囊（默认开；所有书架页统一遵循此开关）
 function kbsettings.getToolbarSearch()
     local v = get():readSetting("toolbar_search")

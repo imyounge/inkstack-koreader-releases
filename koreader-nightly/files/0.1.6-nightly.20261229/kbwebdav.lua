@@ -699,12 +699,40 @@ function kbwebdav.mkcol(relpath, opts)
     return nil, _("WebDAV 创建目录失败（HTTP ") .. tostring(code) .. "）", code
 end
 
+function kbwebdav.deletePath(relpath, opts)
+    local profile = optsProfile(opts)
+    local target = kbwebdav.urlForPath(relpath, false, { profile = profile })
+    local _, resp_headers, code, err, status = perform({
+        method = "DELETE",
+        url = target,
+        profile = profile,
+        headers = {},
+        max_bytes = 64 * 1024,
+        block_timeout = 15,
+        total_timeout = 30,
+    })
+    if code == 200 or code == 204 or code == 202 or code == 404 then
+        return true, nil, code, resp_headers
+    end
+    if err then return nil, err, code end
+    return nil, _("WebDAV 删除失败（HTTP ") .. tostring(code) .. "）", code
+end
+
 -- 创建两段固定进度目录：kavita-books-sync / progress（存在时 405 视为成功）
 function kbwebdav.ensureSyncDirs()
     local ok, err, code = kbwebdav.mkcol("kavita-books-sync")
     if not ok then return nil, err, code end
     ok, err, code = kbwebdav.mkcol("kavita-books-sync/progress")
     if not ok then return nil, err, code end
+    return true
+end
+
+-- 创建统计同步目录：kavita-books-sync / stats / devices（支持指定 profile）
+function kbwebdav.ensureStatsDirs(opts)
+    for _, dir in ipairs({ "kavita-books-sync", "kavita-books-sync/stats", "kavita-books-sync/stats/devices" }) do
+        local ok, err, code = kbwebdav.mkcol(dir, opts)
+        if not ok then return nil, err, code end
+    end
     return true
 end
 
