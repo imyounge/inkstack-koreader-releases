@@ -1077,6 +1077,7 @@ end
 ------------------------------------------------------------------------
 local KbScrollGrid = InputContainer:extend{
     name = "kavita_scroll_grid",
+    _kavitabooks_page = true,
     -- 左上角默认是功能菜单（☰）；子页可传 title_bar_right_icon 覆盖右上角图标（默认 close ×，子页用 back.top 返回）
     title_bar_left_icon = "appbar.menu",
     title_bar_right_icon = "close",
@@ -1267,6 +1268,16 @@ function KbScrollGrid:init()
     self.scroll[1] = self.item_group
     -- 硬件翻页键（LPgFwd / RPgFwd / LPgBack / RPgBack）与物理返回键（优先退出多选）
     self.ges_events = self.ges_events or {}
+    self.ges_events.PullDownKOReaderMenu = {
+        GestureRange:new{
+            ges = "swipe",
+            direction = "south",
+            range = function()
+                if self.selection_mode or not self.pull_down_menu_cb then return nil end
+                return self:_topMenuZone()
+            end,
+        },
+    }
     self.key_events = self.key_events or {}
     self.key_events.PageForward = { { "LPgFwd" }, { "RPgFwd" } }
     self.key_events.PageBack = { { "LPgBack" }, { "RPgBack" } }
@@ -2639,6 +2650,21 @@ function KbScrollGrid:onCellHold(cell)
     end
 end
 
+function KbScrollGrid:_topMenuZone()
+    local x = (self.dimen and self.dimen.x) or 0
+    local y = (self.dimen and self.dimen.y) or 0
+    local w = (self.dimen and self.dimen.w) or self.inner_w or 0
+    local h = (self.tb_h or 0) + (self.toolbar_h or 0)
+    if h <= 0 or w <= 0 then return nil end
+    return Geom:new{ x = x, y = y, w = w, h = h }
+end
+
+function KbScrollGrid:onPullDownKOReaderMenu(_, ges)
+    if self.selection_mode or not self.pull_down_menu_cb then return false end
+    if not ges or ges.direction ~= "south" then return false end
+    return self.pull_down_menu_cb(self, ges) and true or false
+end
+
 function KbScrollGrid:onLeftButtonTap()
     -- 多选模式下左上角按钮先退出多选，避免误触直接关掉当前页面丢失已选状态
     if self.selection_mode then
@@ -2833,6 +2859,7 @@ end
 -- 列表型菜单（系列卷册）：底部页码条换成同款胶囊样式
 ------------------------------------------------------------------------
 local KbListMenu = Menu:extend{
+    _kavitabooks_page = true,
     is_enable_shortcut = false,
 }
 
@@ -2925,6 +2952,28 @@ end
 
 function KbListMenu:isSelectionMode()
     return self.selection_mode and true or false
+end
+
+function KbListMenu:_topMenuZone()
+    local x = (self.dimen and self.dimen.x) or 0
+    local y = (self.dimen and self.dimen.y) or 0
+    local w = (self.dimen and self.dimen.w) or (self.inner_dimen and self.inner_dimen.w) or 0
+    local tb_h = (self.title_bar and not self.no_title) and self.title_bar:getHeight() or 0
+    local h = tb_h + (self.toolbar_h or 0)
+    if h <= 0 or w <= 0 then return nil end
+    return Geom:new{ x = x, y = y, w = w, h = h }
+end
+
+function KbListMenu:onSwipe(arg, ges_ev)
+    if ges_ev and ges_ev.direction == "south" and not self.selection_mode and self.pull_down_menu_cb then
+        local zone = self:_topMenuZone()
+        if zone and ges_ev.pos and zone:contains(ges_ev.pos) then
+            if self.pull_down_menu_cb(self, ges_ev) then
+                return true
+            end
+        end
+    end
+    return Menu.onSwipe(self, arg, ges_ev)
 end
 
 function KbListMenu:onClose()

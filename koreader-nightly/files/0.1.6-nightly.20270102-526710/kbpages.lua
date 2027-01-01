@@ -177,6 +177,99 @@ function kbpages.seriesKeyFor(item, opts)
     return kbpages.normalizeSeriesKey(extract_series_id(item))
 end
 
+-- 正在退出 KOReader 标记与序列号：阻止退出后任何在途定时器 / 联网回调重新打开墨栈页面
+local exiting = false
+local exit_seq = 0
+
+local function is_kavitabooks_widget(w)
+    return w and (w._kavitabooks_page == true or w.name == "kavita_scroll_grid") and true or false
+end
+
+local function close_widget_safely(w, remove_on_err)
+    if not w then return false end
+    local ok, err = pcall(UIManager.close, UIManager, w)
+    if ok then return true end
+    logger.warn("KavitaBooks: UIManager:close failed", tostring(w.name or w.title or w), tostring(err))
+    if remove_on_err and type(UIManager._window_stack) == "table" then
+        for i = #UIManager._window_stack, 1, -1 do
+            if UIManager._window_stack[i] and UIManager._window_stack[i].widget == w then
+                table.remove(UIManager._window_stack, i)
+            end
+        end
+        if UIManager._dirty then UIManager._dirty[w] = nil end
+    end
+    return false
+end
+
+local function sweep_plugin_widgets(remove_on_err)
+    local stack = UIManager._window_stack
+    if type(stack) ~= "table" then return end
+    local leftovers = {}
+    for i = #stack, 1, -1 do
+        local w = stack[i] and stack[i].widget
+        if is_kavitabooks_widget(w) then
+            leftovers[#leftovers + 1] = w
+        end
+    end
+    for _, w in ipairs(leftovers) do
+        logger.warn("KavitaBooks: closing untracked plugin page on stack", tostring(w.name or w.title or w))
+        close_widget_safely(w, remove_on_err)
+    end
+end
+
+function kbpages.isExiting()
+    return exiting
+end
+
+function kbpages.resetExitFlag()
+    exiting = false
+end
+
+function kbpages.isOpeningBook()
+    return pending_open ~= nil
+end
+
+function kbpages.isPluginPageOnTop()
+    local stack = UIManager._window_stack
+    local top = type(stack) == "table" and stack[#stack] and stack[#stack].widget
+    return is_kavitabooks_widget(top)
+end
+
+-- 在墨栈页面上方唤出 KOReader 官方菜单栏（仅 FileManager 环境可用；保留当前书架页与滚动位置）
+function kbpages.showKOReaderMenu(plugin, ges)
+    if exiting then return false end
+    local ui = plugin and plugin.ui
+    if not ui or ui.document or ui.tearing_down or ui._closing then return false end
+    local menu = ui.menu
+    if not menu or type(menu.onShowMenu) ~= "function" then return false end
+    local tab_index
+    if ges and ges.pos and type(menu._getTabIndexFromLocation) == "function" then
+        local ok_idx, idx = pcall(menu._getTabIndexFromLocation, menu, ges)
+        if ok_idx then tab_index = idx end
+    end
+    if menu.menu_container and type(menu.onCloseFileManagerMenu) == "function" then
+        pcall(menu.onCloseFileManagerMenu, menu)
+    end
+    menu:onShowMenu(tab_index)
+    return true
+end
+
+local function pull_down_menu_cb_for(plugin)
+    return function(_, ges)
+        return kbpages.showKOReaderMenu(plugin, ges)
+    end
+end
+
+local function koreader_menu_row(plugin, close_dialog)
+    return { {
+        text = _("KOReader 菜单…"),
+        callback = function()
+            if close_dialog then close_dialog() end
+            kbpages.showKOReaderMenu(plugin)
+        end,
+    } }
+end
+
 local function clear_loading_page(keep)
     local old = loading_page
     if not old or old == keep then return end
@@ -189,7 +282,7 @@ local function clear_loading_page(keep)
     end
     if not old._closing then
         old._closing = true
-        pcall(function() UIManager:close(old) end)
+        close_widget_safely(old, true)
     end
 end
 
@@ -259,21 +352,27 @@ function kbpages.closeAll()
         local w = open_widgets[i]
         open_widgets[i] = nil
         if w then
-            pcall(function() UIManager:close(w) end)
+            close_widget_safely(w, true)
         end
     end
+    -- 兜底扫栈：防止任何未在 open_widgets 跟踪（或关闭抛错）的墨栈页面残留阻止退出
+    sweep_plugin_widgets(true)
     view_stack = {}
+    kbpages._stats_grid = nil
+    kbpages._dev_last_grid = nil
+    kbpages._dev_last_menu = nil
 end
 
 -- 根页离开选择框：× 与设备返回键共用（返回 KOReader / 退出 KOReader / 取消；点弹窗外部 = 取消）
 local leave_dialog = nil
 
 function kbpages.showLeaveDialog()
+    if exiting then return true end
     if leave_dialog then return true end
     local dialog
     local function close_dialog()
         if leave_dialog == dialog then leave_dialog = nil end
-        if dialog then UIManager:close(dialog) end
+        if dialog then close_widget_safely(dialog, true) end
     end
     dialog = ButtonDialog:new{
         title = _("离开墨栈"),
@@ -285,8 +384,7 @@ function kbpages.showLeaveDialog()
             end } },
             { { text = _("退出 KOReader"), callback = function()
                 close_dialog()
-                kbpages.closeAll()
-                kbpages.clearReturnState()
+                kbpages.prepareForExit()
                 -- 标准 KOReader 退出事件：确保 flush 与退出钩子执行（Android 上按平台标准行为可能回桌面）
                 UIManager:broadcastEvent(Event:new("Exit"))
             end } },
@@ -301,9 +399,11 @@ function kbpages.showLeaveDialog()
     return true
 end
 
--- KOReader 退出（Exit 事件/插件退出钩子）：清掉待恢复任务、离开弹窗、文末弹窗与全部墨栈页面；
--- 直接 UIManager:close 关闭，不走根页离开守卫，确保退出时窗口栈能真正清空。
+-- KOReader 退出（Exit 事件/根页退出确认/插件退出钩子）：置位退出守卫并清掉待恢复任务、
+-- 离开弹窗、文末弹窗与全部墨栈页面（含栈上兜底扫描），确保退出时窗口栈能真正清空且不再被异步回调拉起。
 function kbpages.prepareForExit()
+    exiting = true
+    exit_seq = exit_seq + 1
     return_state = nil
     return_seq = return_seq + 1
     pending_open = nil
@@ -311,13 +411,13 @@ function kbpages.prepareForExit()
     if leave_dialog then
         local d = leave_dialog
         leave_dialog = nil
-        if d and not d._closing then pcall(UIManager.close, UIManager, d) end
+        if d and not d._closing then close_widget_safely(d, true) end
     end
     if end_prompt_widget then
         local w = end_prompt_widget
         end_prompt_widget = nil
         end_prompt_actions = nil
-        if w and not w._closing then pcall(UIManager.close, UIManager, w) end
+        if w and not w._closing then close_widget_safely(w, true) end
     end
     kbpages.closeAll()
 end
@@ -336,7 +436,8 @@ local function forget(widget)
     end
 end
 
-local function show_loading_page()
+local function show_loading_page(plugin)
+    if exiting then return nil end
     if loading_page or plugin_page_visible() then return loading_page end
     local function build_loading_row(grid)
         local text = TextWidget:new{
@@ -360,6 +461,7 @@ local function show_loading_page()
         view_mode = "grid",
         title_bar_left_icon = false,
         left_button_cb = function() end,
+        pull_down_menu_cb = plugin and pull_down_menu_cb_for(plugin) or nil,
         leave_cb = function() return kbpages.showLeaveDialog() end,
         close_cb = function(g)
             if loading_page == g then loading_page = nil end
@@ -417,7 +519,9 @@ kbpages.enterCloudImport = enterCloudImport
 local function scheduleBackgroundProbe(plugin)
     offline_probe_seq = offline_probe_seq + 1
     local my = offline_probe_seq
+    local my_exit = exit_seq
     UIManager:scheduleIn(kboffline.PROBE_TIMEOUT_SEC * 0.5, function()
+        if exiting or my_exit ~= exit_seq then return end
         if my ~= offline_probe_seq then return end -- 已离开页面或已手动重试
         if not kboffline.checkConnectivity() then return end -- 仍离线：保持本地视图
         kboffline.markOnline()
@@ -602,6 +706,7 @@ function kbpages.showOfflineMenu(plugin, grid)
                     end,
                 },
             },
+            koreader_menu_row(plugin, function() if dialog then UIManager:close(dialog) end end),
             {
                 {
                     text = _("关闭"),
@@ -710,6 +815,7 @@ end
 -- 离线兜底视图：立即展示本机已下载书籍（保留 series 与阅读进度）；支持本地过滤/排序/长按删除；
 -- 无本地书时显示友好空态 + 内联「重试连接」按钮。
 function kbpages.showLocalFallback(plugin, opts)
+    if exiting then return end
     opts = opts or {}
     local prev_reader = kboffline._progress_reader
     if not prev_reader then
@@ -926,6 +1032,7 @@ function kbpages.showLocalFallback(plugin, opts)
             UIManager:show(dialog)
         end,
         left_button_cb = function(g) kbpages.showOfflineMenu(plugin, g) end,
+        pull_down_menu_cb = pull_down_menu_cb_for(plugin),
         leave_cb = function() return kbpages.showLeaveDialog() end,
         close_cb = function(g)
             offline_probe_seq = offline_probe_seq + 1
@@ -1145,14 +1252,25 @@ function kbpages.noteReaderClosed(closed_file, progress)
     end
 end
 
+local function run_connected(fn)
+    if exiting then return end
+    local seq = exit_seq
+    NetworkMgr:runWhenConnected(function()
+        if exiting or seq ~= exit_seq then return end
+        return fn()
+    end)
+end
+
 -- 联网门禁直通：opts.offline_restore=true 且当前离线时，跳过 NetworkMgr 直接以缓存渲染；
 -- 其余路径保持原 runWhenConnected 语义（在线立即回调，离线由其 beforeWifiAction 接管）。
 local function gated(opts, fn)
+    if exiting then return end
     if opts and opts.offline_restore and not kboffline.checkConnectivity() then
-        fn()
-    else
-        NetworkMgr:runWhenConnected(fn)
+        local seq = exit_seq
+        if exiting or seq ~= exit_seq then return end
+        return fn()
     end
+    return run_connected(fn)
 end
 
 -- 断网恢复时，该快照页能否仅凭本地缓存 / 快照自带数据直接渲染（不发起网络请求）。
@@ -1183,6 +1301,7 @@ end
 
 -- 按快照依次重建页面栈：首页→资料库→卷册；上层关闭后自然露出下层
 local function restore_view_stack(plugin, snapshot, idx, parent_grid)
+    if exiting then return end
     snapshot = snapshot or {}
     idx = idx or 1
     local snap = snapshot[idx]
@@ -1395,7 +1514,7 @@ refresh_session_books = function(sess, cb)
         return
     end
     sess.series_id = tostring(sid)
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local url = kbopds.series_url(tonumber(sid) or sid)
         local feed, err = kbopds.fetchFeed(url)
         if not feed then
@@ -1465,6 +1584,10 @@ end
 
 -- CloseDocument 标准事件回调：延迟确认没有新 ReaderUI（过滤字号/排版重载），等 FileManager 就绪后恢复书架
 function kbpages.handleDocumentClosed(closed_file)
+    if exiting then
+        schedule_reading_session_cleanup(closed_file)
+        return
+    end
     local st = return_state
     if not st or not st.opened then
         schedule_reading_session_cleanup(closed_file)
@@ -1472,8 +1595,10 @@ function kbpages.handleDocumentClosed(closed_file)
     end
     st.closed_seq = (st.closed_seq or 0) + 1
     local token = st.closed_seq
+    local my_exit = exit_seq
     logger.info("KavitaBooks: close document seen, schedule return")
     local function check(tries, blocked_waits)
+        if exiting or my_exit ~= exit_seq then return end
         if return_state ~= st or st.closed_seq ~= token then return end
         local ok_rui, RUI = pcall(require, "apps/reader/readerui")
         if ok_rui and RUI and RUI.instance then
@@ -1568,6 +1693,7 @@ end
 -- 执行恢复：按快照重建页面栈；恢复调度出去后再清返回状态与对应会话
 -- （等待联网 / 待弹窗期间保留 return_state，取消 Wi-Fi 后仍有兜底轮询恢复）。
 local function fm_do_restore(plugin, st)
+    if exiting then return end
     local snap = st.snapshot or {}
     logger.info("KavitaBooks: restoring bookshelf on filemanager init, views=" .. tostring(#snap), describe_snapshot(snap))
     local ok, err = pcall(function()
@@ -1589,10 +1715,13 @@ end
 
 -- 兜底调度：handleDocumentClosed 尚未执行（closed_seq == 0）时，自行补一次延迟检查，避免恢复永远丢失
 function fm_schedule_fallback(plugin, st)
+    if exiting then return end
     if (st.closed_seq or 0) > 0 then return end
     if st.fm_fallback_scheduled then return end
     st.fm_fallback_scheduled = true
+    local my_exit = exit_seq
     UIManager:scheduleIn(0.4, function()
+        if exiting or my_exit ~= exit_seq then return end
         if return_state ~= st then return end
         fm_restore_check(plugin, st)
     end)
@@ -1600,6 +1729,7 @@ end
 
 -- nextTick 与兜底共用的检查入口：条件不满足时不清状态，交由兜底轮询
 function fm_restore_check(plugin, st)
+    if exiting then return end
     if return_state ~= st then return end
     if fm_reader_active() then
         -- 文档内部重载/切换：保留返回状态等待真正退出
@@ -1620,6 +1750,7 @@ end
 
 -- FileManager 插件 init 时调用：检测到待恢复的返回状态并已安排 nextTick 首帧前恢复则返回 true，否则 false
 function kbpages.onFileManagerPluginInit(plugin)
+    if exiting then return false end
     if not kbsettings.getReturnToBookshelf() then return false end
     local st = return_state
     if not st or not st.opened then return false end
@@ -1627,7 +1758,9 @@ function kbpages.onFileManagerPluginInit(plugin)
     if st.fm_restore_scheduled then return false end
     st.fm_restore_scheduled = true
     local captured = st
+    local my_exit = exit_seq
     UIManager:nextTick(function()
+        if exiting or my_exit ~= exit_seq then return end
         fm_restore_check(plugin, captured)
     end)
     return true
@@ -1791,7 +1924,7 @@ function kbpages.handleEndOfBook(plugin)
             -- 先过离线门禁；show_busy / close_busy 全部放进 runWhenConnected 回调：
             -- 用户取消联网弹窗时不会留下永远关不掉的忙碌提示。
             if not guardOnlineAction("download") then return end
-            NetworkMgr:runWhenConnected(function()
+            run_connected(function()
                 local busy = show_busy(_("正在读取下一话…"))
                 local done = false
                 local function on_refreshed(ok, err)
@@ -2823,6 +2956,7 @@ local function has_home_cache(book_type)
 end
 
 function kbpages.openBookshelf(plugin)
+    if exiting then return end
     local book_type = kbsettings.getBookSourceType()
 
     local function openConfiguredHome()
@@ -2873,7 +3007,7 @@ function kbpages.openBookshelf(plugin)
     end
     kboffline.markOnline()
     if not plugin_page_visible() and not has_home_cache(book_type) then
-        show_loading_page()
+        show_loading_page(plugin)
     end
     openConfiguredHome()
 end
@@ -3592,8 +3726,9 @@ function kbpages.searchKavita(plugin, query, replace_grid)
         UIManager:show(InfoMessage:new{ text = _("请输入搜索关键词"), timeout = 2 })
         return
     end
+    if exiting then return end
     if not guardOnlineAction("search") then return end
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local busy = show_busy(T(_("正在搜索「%1」…"), q))
         local items, err = kbopds.search_series(q)
         close_busy(busy)
@@ -3614,6 +3749,7 @@ function kbpages.searchKavita(plugin, query, replace_grid)
 end
 
 function kbpages.showKavitaSearchResults(plugin, query, items, opts)
+    if exiting then return end
     opts = opts or {}
     local q = gtrim(query or "")
     items = items or {}
@@ -3653,6 +3789,7 @@ function kbpages.showKavitaSearchResults(plugin, query, items, opts)
         title_bar_left_icon = "appbar.menu",
         title_bar_right_icon = "back.top",
         left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
+        pull_down_menu_cb = pull_down_menu_cb_for(plugin),
         close_cb = function(g) forget(g) end,
         meta_text_cb = function(e)
             if e.author and e.author ~= "" then return e.author end
@@ -3945,9 +4082,10 @@ local function generic_download_and_open(plugin, series_title, book, opts)
         kbpages.openLocalFile(plugin, existing_path, opts)
         return
     end
+    if exiting then return end
     -- 本机可读分支之后、联网下载之前：离线时只给轻提示
     if not guardOnlineAction("download") then return end
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local toast = show_progress_toast(T(_("正在下载：%1"), book.title or book.text or ""), nil)
         local grid = opts.grid
         local cell = opts.book_cell or opts.cell
@@ -4020,7 +4158,7 @@ refresh_generic_session_books = function(sess, cb)
         cb(false, _("当前书源不是通用 OPDS"))
         return
     end
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local url = feed_url
         local all_books, seen = {}, {}
         local pages = 0
@@ -4106,6 +4244,7 @@ refresh_generic_session_books = function(sess, cb)
 end
 
 showGenericFeed = function(plugin, feed_url, opts)
+    if exiting then return end
     opts = opts or {}
     if not feed_url or feed_url == "" then
         show_error(_("缺少 OPDS 目录地址"))
@@ -4265,6 +4404,7 @@ showGenericFeed = function(plugin, feed_url, opts)
             title_bar_left_icon = "appbar.menu",
             title_bar_right_icon = "back.top",
             left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             close_cb = function(g) forget(g) end,
             meta_text_cb = function(e)
                 if e.kind == "book" then return e.author or kbgopds.UNKNOWN_AUTHOR end
@@ -4364,6 +4504,7 @@ function kbpages.showGenericHomeMenu(plugin, grid)
             plugin:showKosyncHelp()
         end,
     } }
+    rows[#rows + 1] = koreader_menu_row(plugin, function() if dialog then UIManager:close(dialog) end end)
     rows[#rows + 1] = { {
         text = _("关闭"),
         callback = function() UIManager:close(dialog) end,
@@ -4377,6 +4518,7 @@ function kbpages.showGenericHomeMenu(plugin, grid)
 end
 
 showGenericHome = function(plugin, opts)
+    if exiting then return end
     opts = opts or {}
     gated(opts, function()
         local root_url = kbgopds.getRootUrl()
@@ -4602,6 +4744,7 @@ showGenericHome = function(plugin, opts)
             left_button_cb = function(g)
                 kbpages.showGenericHomeMenu(plugin, g)
             end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             leave_cb = function() return kbpages.showLeaveDialog() end,
             close_cb = function(g) forget(g) end,
         }
@@ -4810,6 +4953,7 @@ local function open_webdav_book(plugin, grid, book, dir_relpath, dir_title)
 end
 
 showWebdavDir = function(plugin, relpath, opts)
+    if exiting then return end
     opts = opts or {}
     local rel = tostring(relpath or ""):gsub("^/+", ""):gsub("/+$", "")
     if rel == "" then
@@ -4898,6 +5042,7 @@ showWebdavDir = function(plugin, relpath, opts)
             title_bar_left_icon = "appbar.menu",
             title_bar_right_icon = "back.top",
             left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             close_cb = function(g) forget(g) end,
             meta_text_cb = function(e)
                 if e.kind == "nav" then return _("目录") end
@@ -4930,7 +5075,7 @@ kbpages.showWebdavDir = showWebdavDir
 -- 从磁盘恢复的 WebDAV 会话：重新列同目录并按自然序定位当前书
 refresh_webdav_session_books = function(sess, cb)
     local rel = tostring(sess and sess.webdav_dir or "")
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local data, err = kbwebdav.list(rel)
         if not data then
             cb(false, err or _("无法读取 WebDAV 目录"))
@@ -5044,6 +5189,7 @@ function kbpages.showWebdavHomeMenu(plugin, grid)
             plugin:showKosyncHelp()
         end,
     } }
+    rows[#rows + 1] = koreader_menu_row(plugin, function() if dialog then UIManager:close(dialog) end end)
     rows[#rows + 1] = { {
         text = _("关闭"),
         callback = function() UIManager:close(dialog) end,
@@ -5057,6 +5203,7 @@ function kbpages.showWebdavHomeMenu(plugin, grid)
 end
 
 showWebdavHome = function(plugin, opts)
+    if exiting then return end
     opts = opts or {}
     gated(opts, function()
         local root_url = kbwebdav.getRootUrl()
@@ -5190,6 +5337,7 @@ showWebdavHome = function(plugin, opts)
             left_button_cb = function(g)
                 kbpages.showWebdavHomeMenu(plugin, g)
             end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             leave_cb = function() return kbpages.showLeaveDialog() end,
             close_cb = function(g) forget(g) end,
         }
@@ -5252,7 +5400,7 @@ local function open_cloud_book(plugin, grid, entry)
         ok_callback = function()
             UIManager:close(confirm_dlg)
             if not guardOnlineAction("download") then return end
-            NetworkMgr:runWhenConnected(function()
+            run_connected(function()
                 local toast = show_progress_toast(T(_("正在下载：%1"), entry.title), nil)
                 local cell = grid and grid.cell_by_entry and grid.cell_by_entry[entry]
                 local started = socket.gettime()
@@ -5318,9 +5466,10 @@ local function show_cloud_summary(entry)
 end
 
 showCloudImport = function(plugin, opts)
+    if exiting then return end
     opts = opts or {}
     if not guardOnlineAction("cloud_import") then return end
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         if not kbsettings.isCloudSyncConfigured() then
             show_error(_("请先在设置中配置云同步目录 WebDAV 根 URL"))
             return
@@ -5397,6 +5546,7 @@ showCloudImport = function(plugin, opts)
             title_bar_left_icon = "appbar.menu",
             title_bar_right_icon = "back.top",
             left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             close_cb = function(g) forget(g) end,
         }
         remember(grid)
@@ -5428,6 +5578,7 @@ function kbpages.openSourceMenu(plugin, grid)
 end
 
 function kbpages.showHome(plugin, opts)
+    if exiting then return end
     opts = opts or {}
     gated(opts, function()
         local base = opts.use_cache and kbpages._home_cache or nil
@@ -5587,6 +5738,7 @@ function kbpages.showHome(plugin, opts)
             left_button_cb = function(g)
                 kbpages.showHomeMenu(plugin, g)
             end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             leave_cb = function() return kbpages.showLeaveDialog() end,
             close_cb = function(g) forget(g) end,
         }
@@ -5860,6 +6012,7 @@ function kbpages.buildStatsEmptyWidget(menu)
 end
 
 function kbpages.showStats(plugin, on_back, opts)
+    if exiting then return end
     local old = kbpages._stats_grid
     if old and not old._closing then
         old._reopening = true
@@ -5904,11 +6057,14 @@ function kbpages.showStats(plugin, on_back, opts)
         left_button_cb = function(g)
             kbpages.showStatsMenu(plugin, g, on_back)
         end,
+        pull_down_menu_cb = pull_down_menu_cb_for(plugin),
         close_cb = function(g)
             forget(g)
             if kbpages._stats_grid == g then kbpages._stats_grid = nil end
-            if on_back and not g._reopening then
-                UIManager:nextTick(on_back)
+            if on_back and not g._reopening and not exiting then
+                UIManager:nextTick(function()
+                    if not exiting then on_back() end
+                end)
             end
         end,
     }
@@ -5917,9 +6073,11 @@ function kbpages.showStats(plugin, on_back, opts)
     kbpages._dev_last_grid = grid
     UIManager:show(grid)
     if not (opts and opts.skip_sync) and kbstatssync.isEnabled() and (os.time() - kbstatssync.getLastSyncAt() >= 60) then
+        local my_exit = exit_seq
         UIManager:nextTick(function()
+            if exiting or my_exit ~= exit_seq then return end
             local ok = pcall(kbstatssync.syncNow, kbstats, { push_self = false, push_goals = false })
-            if ok and kbpages._stats_grid == grid and not grid._closing then
+            if not exiting and my_exit == exit_seq and ok and kbpages._stats_grid == grid and not grid._closing then
                 kbpages.showStats(plugin, on_back, { skip_sync = true })
             end
         end)
@@ -6175,6 +6333,7 @@ function kbpages.showHomeMenu(plugin, grid)
             plugin:showKosyncHelp()
         end,
     } }
+    rows[#rows + 1] = koreader_menu_row(plugin, function() if dialog then UIManager:close(dialog) end end)
     rows[#rows + 1] = { {
         text = _("关闭"),
         callback = function() UIManager:close(dialog) end,
@@ -6191,6 +6350,7 @@ end
 -- 库内系列网格（服务端每页 20 个系列，按需拉取）
 ------------------------------------------------------------------------
 function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initial_scroll, opts)
+    if exiting then return end
     opts = opts or {}
     logger.dbg("KavitaBooks: showLibrary", library_item.text)
     local first_url = library_item.href
@@ -6379,6 +6539,7 @@ function kbpages.showLibrary(plugin, parent_grid, library_item, libraries, initi
             title_bar_left_icon = "appbar.menu",
             title_bar_right_icon = "back.top",
             left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
             close_cb = function(g) forget(g) end,
             local_count_cb = function(entry)
                 return kbpages.localCount(entry.text, kbpages.seriesKeyFor(entry), {
@@ -6484,13 +6645,14 @@ end
 -- 系列卷册
 ------------------------------------------------------------------------
 function kbpages.openSeries(plugin, series_item, opts)
+    if exiting then return end
     local url = series_item.href or kbopds.series_url(series_item.id)
     if not url then
         show_error(_("缺少系列地址"))
         return
     end
     if not guardOnlineAction("remote_browse") then return end
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local busy = show_busy(T(_("正在加载「%1」…"), series_item.text or ""))
         local feed, err = kbopds.fetchFeed(url)
         close_busy(busy)
@@ -6556,6 +6718,7 @@ local function series_entry_meta(e)
 end
 
 function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
+    if exiting then return end
     opts = opts or {}
     local skey = kbpages.seriesKeyFor(series_item, opts)
     local sort_context = "series"
@@ -6819,6 +6982,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
             sort_cb = sort_cb,
             view_text = kbpages.view_label(),
             view_cb = view_cb,
+            pull_down_menu_cb = pull_down_menu_cb_for(plugin),
         }
         menu.sel_download_cb = function(m)
             local sel = {}
@@ -6938,6 +7102,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         title_bar_left_icon = "appbar.menu",
         title_bar_right_icon = "back.top",
         left_button_cb = function(g) kbpages.openSourceMenu(plugin, g) end,
+        pull_down_menu_cb = pull_down_menu_cb_for(plugin),
         close_cb = function(g) forget(g) end,
     }
     page = grid
@@ -7042,9 +7207,10 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
         end
     end
 
+    if exiting then return end
     -- 本机可读分支之后、联网下载之前：离线时只给轻提示
     if not guardOnlineAction("download") then return end
-    NetworkMgr:runWhenConnected(function()
+    run_connected(function()
         local expected = parse_size_bytes(book.size)
         local toast = show_progress_toast(T(_("正在下载：%1"), book.text or ""), expected)
         local grid = opts.grid
@@ -7149,6 +7315,7 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
 end
 
 function kbpages.openLocalFile(plugin, path, opts)
+    if exiting then return end
     opts = opts or {}
     -- 打开书籍即离开离线书架页：在途的后台联网探测回调失效，避免读者上方被强行重开书架
     offline_probe_seq = offline_probe_seq + 1
@@ -7228,6 +7395,7 @@ function kbpages.openLocalFile(plugin, path, opts)
     end
 
     local function close_pages_when_reader_ready(tries)
+        if exiting then return end
         if not pending_open or pending_open.token ~= token then return end
         local ok_rui, RUI = pcall(require, "apps/reader/readerui")
         local rui = ok_rui and RUI and RUI.instance

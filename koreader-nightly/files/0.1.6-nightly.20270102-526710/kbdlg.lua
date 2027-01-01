@@ -296,6 +296,7 @@ function kbdlg.runBatchDownload(kbpages, targets, opts)
         return
     end
     NetworkMgr:runWhenConnected(function()
+        if kbpages.isExiting and kbpages.isExiting() then return end
         local started = socket.gettime and socket.gettime() or os.time()
         local cancel_after = tonumber(opts.cancel_after)
         local done, skipped, failed = 0, tonumber(opts.skipped_initial) or 0, 0
@@ -489,6 +490,7 @@ function kbdlg.confirmDownloadSeries(kbpages, grid, entries)
             UIManager:close(dlg)
             kbpages._dev_last_confirm = nil
             NetworkMgr:runWhenConnected(function()
+                if kbpages.isExiting and kbpages.isExiting() then return end
                 local total_series = #actual
                 local busy_toast = kbdlg.showProgressToast(kbpages,
                     _("正在读取所选系列的卷册列表…"), total_series,

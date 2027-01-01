@@ -36,9 +36,9 @@ local kbwebdav = require("kbwebdav")
 local kbwebdavsync = require("kbwebdavsync")
 local kboffline = require("kboffline")
 
-local PLUGIN_VERSION = "0.1.6-nightly.20270101"
+local PLUGIN_VERSION = "0.1.6-nightly.20270102"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 526346
+local PLUGIN_VERSION_CODE = 526710
 
 -- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s
 local TIMEOUT_SUCCESS = 3
@@ -144,6 +144,7 @@ end
 -- 启动延迟回调执行时确认当前 FileManager 仍是本插件所属且未在退出/关闭中，
 -- 避免用户已点退出 KOReader 后，延迟到时又把墨栈书架页打开在空窗口栈上阻止退出。
 local function startup_bookshelf_allowed(plugin)
+    if kbpages.isExiting and kbpages.isExiting() then return false end
     if not plugin or not plugin.ui or plugin.ui.document then return false end
     local ok_fm, FM = pcall(require, "apps/filemanager/filemanager")
     local fm = ok_fm and FM and FM.instance
@@ -169,6 +170,9 @@ end
 
 function KavitaBooks:init()
     logger.info("KavitaBooks: init", self.ui and self.ui.document and "reader" or "filemanager")
+    if self.ui and not self.ui.document and kbpages.resetExitFlag then
+        kbpages.resetExitFlag()
+    end
     -- 记录 ReaderUI 打开的书文件：用于区分「从 Kavita 打开的书」与用户从别处打开的另一本书
     if self.ui and self.ui.document then
         local ok_file, doc_file = pcall(function() return self.ui.document.file end)
@@ -277,6 +281,7 @@ function KavitaBooks:onExit()
 end
 
 function KavitaBooks:showSimpleUIConflictDialog()
+    if kbpages.isExiting and kbpages.isExiting() then return end
     if package.loaded["kavitabooks_simpleui_conflict_prompted"] then return end
     package.loaded["kavitabooks_simpleui_conflict_prompted"] = true
     local dlg
@@ -357,6 +362,9 @@ function KavitaBooks:addToMainMenu(menu_items)
         if self.ui.menu and self.ui.menu.onCloseFileManagerMenu then
             self.ui.menu:onCloseFileManagerMenu()
         end
+        if kbpages.isPluginPageOnTop and kbpages.isPluginPageOnTop() then
+            return
+        end
         self:showBookshelf()
     end
     if register_kavita_menu_tab(menu_items) then
@@ -385,6 +393,7 @@ function KavitaBooks:onShowKavitaBookshelf()
 end
 
 function KavitaBooks:showBookshelf()
+    if kbpages.isExiting and kbpages.isExiting() then return end
     logger.info("KavitaBooks: showBookshelf")
     kbpages.openBookshelf(self)
     self:scheduleAutoUpdateCheck()
@@ -1775,6 +1784,7 @@ function KavitaBooks:showUpdateDialog(on_back)
     -- 离线门禁：离线时只给轻提示，不再弹联网确认框
     if kbpages.guardOnlineAction and not kbpages.guardOnlineAction("update_check") then return end
     NetworkMgr:runWhenConnected(function()
+        if kbpages.isExiting and kbpages.isExiting() then return end
         local busy = InfoMessage:new{ text = _("正在检查更新…"), timeout = nil }
         UIManager:show(busy)
         if kbpages.waitEpdc then kbpages.waitEpdc() end
@@ -1835,9 +1845,11 @@ function KavitaBooks:scheduleAutoUpdateCheck()
     self._auto_update_check_scheduled = true
     UIManager:scheduleIn(1.5, function()
         self._auto_update_check_scheduled = false
+        if kbpages.isExiting and kbpages.isExiting() then return end
         if self.ui and self.ui.document then return end
         if not NetworkMgr:isConnected() then return end
         local res, err = kbupdate.check(PLUGIN_VERSION, nil, PLUGIN_VERSION_CODE)
+        if kbpages.isExiting and kbpages.isExiting() then return end
         if not res then
             logger.info("KavitaBooks: auto update check failed", tostring(err))
             return
@@ -1900,7 +1912,10 @@ function KavitaBooks:runUpdate(res, on_back)
                 timeout = TIMEOUT_ERROR,
             })
         end
-        if on_back then UIManager:scheduleIn(3.2, function() on_back() end) end
+        if on_back then UIManager:scheduleIn(3.2, function()
+            if kbpages.isExiting and kbpages.isExiting() then return end
+            on_back()
+        end) end
         return
     end
     logger.info("KavitaBooks: plugin updated", display)
@@ -1973,6 +1988,7 @@ function KavitaBooks:showAdvancedSettingsDialog(on_back)
                     if kbpages.guardOnlineAction and not kbpages.guardOnlineAction("remote_browse") then return end
                     close_hub()
                     NetworkMgr:runWhenConnected(function()
+                        if kbpages.isExiting and kbpages.isExiting() then return end
                         local busy = InfoMessage:new{ text = _("正在检测 Kavita REST API…"), timeout = nil }
                         UIManager:show(busy)
                         if kbpages.waitEpdc then kbpages.waitEpdc() end
@@ -2433,6 +2449,16 @@ function KavitaBooks:onPageUpdate()
     if self.ui and self.ui.document then
         pcall(function() kbwebdavsync.onPageUpdate(self) end)
     end
+end
+
+function KavitaBooks:onShowingReader()
+    if self.ui and not self.ui.document then
+        if kbpages.isOpeningBook and kbpages.isOpeningBook() then
+            return false
+        end
+        pcall(function() kbpages.closeAll() end)
+    end
+    return false
 end
 
 function KavitaBooks:onSuspend()

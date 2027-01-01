@@ -647,5 +647,6 @@ local M = {
     ["移除"] = "Remove",
     ["已移除设备：%1"] = "Removed device: %1",
     ["移除失败：%1"] = "Remove failed: %1",
+    ["KOReader 菜单…"] = "KOReader menu…",
 }
 return M

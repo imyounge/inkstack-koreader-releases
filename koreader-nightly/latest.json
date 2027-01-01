@@ -3,14 +3,14 @@
   "app": "KavitaBooks",
   "name": "墨栈 InkStack",
   "version": "0.1.6",
-  "version_code": 526346,
-  "version_name": "0.1.6-nightly.20270101",
+  "version_code": 526710,
+  "version_name": "0.1.6-nightly.20270102",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2027-01-01T12:26:44+00:00",
-  "notes": "墨栈 InkStack KOReader Nightly（0.1.6-nightly.20270101）\n\n本次更新内容：\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自下一稳定版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
-  "files_base": "files/0.1.6-nightly.20270101-526346",
-  "total_size": 990378,
+  "published_at": "2027-01-01T18:31:14+00:00",
+  "notes": "墨栈 InkStack KOReader Nightly（0.1.6-nightly.20270102）\n\n本次更新内容：\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 新增在插件书架页顶部（标题栏与工具栏区域）下滑唤出 KOReader 菜单栏，并在左上角 `☰` 菜单底部增加「KOReader 菜单…」保底入口；已停留在墨栈页时点顶栏墨栈图标仅关闭菜单，不重复叠页；从该菜单打开书籍前自动收起墨栈页。\n- 修复点根页 `×` →「退出 KOReader」后偶发仍停留在插件页面未完全退出的问题：统一走 `prepareForExit()` 并置位退出守卫（拦截在途 `NetworkMgr:runWhenConnected`、`handleDocumentClosed`、`fm_restore_check`、`scheduleBackgroundProbe`、`…\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自下一稳定版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
+  "files_base": "files/0.1.6-nightly.20270102-526710",
+  "total_size": 999858,
   "files": [
     {
       "path": "_meta.lua",
@@ -44,8 +44,8 @@
     },
     {
       "path": "kbdlg.lua",
-      "size": 24634,
-      "sha256": "795c527f9d677b4d694f06bc4925428d9d76a86f8fa05aa69386b9a6e9cc7f43"
+      "size": 24780,
+      "sha256": "e4ccd1f272a2b929b8fe2d9aaa84e90f11bdc73626b2c240b6b1b2694ab65f6a"
     },
     {
       "path": "kbdownload.lua",
@@ -59,8 +59,8 @@
     },
     {
       "path": "kbgrid.lua",
-      "size": 133936,
-      "sha256": "f8f434870da10f5eb1c09f498d743f861535c478549146c6389075777a6f4146"
+      "size": 135827,
+      "sha256": "fa006640a7edc811c1b23f26272c10f82f3e75a84f1444eaae01c21c41b629c6"
     },
     {
       "path": "kbi18n.lua",
@@ -69,8 +69,8 @@
     },
     {
       "path": "kblocale.lua",
-      "size": 64542,
-      "sha256": "3f97811d7b5ebe469c7c6ed4d799f87af5a59a099daae2c72ea5b738acd86049"
+      "size": 64591,
+      "sha256": "55c53febc0023a1881a97b637a7a2d6de923a05071c72a621fcc63e537031603"
     },
     {
       "path": "kboffline.lua",
@@ -84,8 +84,8 @@
     },
     {
       "path": "kbpages.lua",
-      "size": 297541,
-      "sha256": "93900cdd4a4204185136f32643edf9ec5800ca4dc0d138365bd17b62df37a512"
+      "size": 303867,
+      "sha256": "4b4e5b46be337a7194c01a1b026abda5951ce154f897cc1535b4a348d3c90357"
     },
     {
       "path": "kbparser.lua",
@@ -129,8 +129,8 @@
     },
     {
       "path": "main.lua",
-      "size": 109314,
-      "sha256": "1838c8374dcb15afa53eb4ba5f3397cfd25ec3a0d4002ee76857f2db7a2f4b23"
+      "size": 110382,
+      "sha256": "ba08c271db45dd4e7c5765e432b0495a496f62136374fd915cad00d17955dd7e"
     },
     {
       "path": "icons/cloud.svg",
@@ -149,6 +149,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 257044,
-  "zip_sha256": "56c989db62a0d8c5d5dcd4129aacafb18e77c8d4986b34b5558a62272ca1392f"
+  "zip_size": 258991,
+  "zip_sha256": "2ffe241e39ff47f89abcdbc5cffee1276886a27615f74e9935d382b6df2fab4c"
 }
