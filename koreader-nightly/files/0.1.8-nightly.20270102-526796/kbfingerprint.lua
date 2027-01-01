@@ -192,7 +192,8 @@ end
 -- 规则：
 --   - 没有历史指纹（老版本已下载）→ false, "no_record"（绝不误报）
 --   - ETag 同时存在时以 ETag 为权威
---   - 否则依次比对精确字节数、服务端 mtime、OPDS updated、OPDS 大小标签
+--   - 否则依次比对精确字节数、服务端 mtime、OPDS 大小标签
+--   - 注意：不比对 OPDS <updated>（Kavita 每次生成 OPDS feed 都会填入当前 UTC 时间，会导致持续误报）
 function kbfingerprint.hasRemoteUpdate(local_path, remote_book)
     local rec = kbfingerprint.get(local_path)
     if not rec then return false, "no_record" end
@@ -212,11 +213,6 @@ function kbfingerprint.hasRemoteUpdate(local_path, remote_book)
     if rec.remote_mtime ~= nil and remote.mtime ~= nil then
         if rec.remote_mtime ~= remote.mtime then
             return true, "mtime"
-        end
-    end
-    if rec.remote_updated and remote.updated then
-        if rec.remote_updated ~= remote.updated then
-            return true, "updated"
         end
     end
     if rec.remote_size_label and remote.size_label then

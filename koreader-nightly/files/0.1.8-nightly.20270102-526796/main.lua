@@ -36,9 +36,9 @@ local kbwebdav = require("kbwebdav")
 local kbwebdavsync = require("kbwebdavsync")
 local kboffline = require("kboffline")
 
-local PLUGIN_VERSION = "0.1.7-nightly.20270102"
+local PLUGIN_VERSION = "0.1.8-nightly.20270102"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 526752
+local PLUGIN_VERSION_CODE = 526796
 
 -- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s
 local TIMEOUT_SUCCESS = 3
