@@ -41,9 +41,66 @@ local kbsettings = require("kbsettings")
 
 local kbdlg = {}
 
+-- 下载期间排空输入队列（有上限，防事件洪水饿死下载）：
+-- UIManager:drainInput() 单次只调用一次 Input:waitEvent，在 macOS SDL / Android / evdev 上
+-- 连续的 MouseMotion / TouchMove / Down+Up 会把真正的 Tap 事件堵在队列后好几秒。
+function kbdlg.drainInputForCancel(toast, max_iters)
+    if toast and toast.cancelled then return true end
+    local Input = Device and Device.input
+    local time_mod
+    if Input and type(Input.waitEvent) == "function" and type(UIManager.handleInputEvent) == "function" then
+        local ok_t, mod = pcall(require, "ui/time")
+        if ok_t and mod and type(mod.now) == "function" then
+            time_mod = mod
+        end
+    end
+    if not time_mod then
+        if UIManager.drainInput then
+            pcall(UIManager.drainInput, UIManager)
+        end
+        return (toast and toast.cancelled) == true
+    end
+    local limit = tonumber(max_iters) or 64
+    if limit < 1 then limit = 1 end
+    -- macOS/桌面 SDL3 在同步下载期间单次 SDL_WaitEventTimeout(..., 0) 仅推进极小一段 Cocoa 事件循环，
+    -- 实测连续 1 次 nil 返回会让点击事件滞后 ~10 个分片（1.5s+）；SDL 下允许最多空轮询 20 次（约 0.5-2ms），
+    -- 其它平台（evdev/Android）保持 1 次即停，避免无效轮询。
+    -- 注意：macOS 桌面端 Device.model 为 "macOS"（并非 "SDL"），须以 Device:isSDL() 判断。
+    local is_sdl = Device and type(Device.isSDL) == "function" and Device:isSDL()
+    local max_empty = is_sdl and 20 or 1
+    local empty_count = 0
+    for _ = 1, limit do
+        local now = time_mod.now()
+        local ok_w, input_events = pcall(Input.waitEvent, Input, now, now)
+        if not ok_w then break end
+        if not input_events then
+            empty_count = empty_count + 1
+            if empty_count >= max_empty then break end
+        else
+            empty_count = 0
+            -- Input:waitEvent 返回空表 {} 表示消费了不产生高层 Event 的底层事件
+            -- （如 TouchMove/ABS_MT 中间包），队列可能仍有待处理事件，仅在 nil（队列已空）或 onInputError 时停止。
+            if input_events[1] and UIManager.event_hook and UIManager.event_hook.execute then
+                UIManager.event_hook:execute("InputEvent")
+            end
+            local hit_error = false
+            for __, ev in ipairs(input_events) do
+                if ev and ev.handler == "onInputError" then
+                    hit_error = true
+                    break
+                end
+                UIManager:handleInputEvent(ev)
+                if toast and toast.cancelled then return true end
+            end
+            if hit_error or (toast and toast.cancelled) then break end
+        end
+    end
+    return (toast and toast.cancelled) == true
+end
+
 -- 下载进度弹窗：圆角卡片 + 标题 + 百分比 + 进度条 + 取消按钮（FR-06）
 -- 尺寸用 dp（scaleBySize）换算，Kindle（167ppi / 300ppi）上都不会显得过小或过宽。
--- 下载是同步阻塞调用，进度回调里通过 UIManager:drainInput() 让取消按钮的点击能被处理
+-- 下载是同步阻塞调用，回调里通过 kbdlg.drainInputForCancel() 排空输入队列，让取消按钮的点击能及时生效
 function kbdlg.showProgressToast(kbpages, title_text, expected, initial_text)
     local Screen = Device.screen
     local function px(dp) return Screen:scaleBySize(dp) end
@@ -95,7 +152,11 @@ function kbdlg.showProgressToast(kbpages, title_text, expected, initial_text)
         padding_h = px(24),
         padding_v = px(9),
         margin = 0,
-        callback = function() toast:cancel() end,
+        callback = function()
+            -- flash_ui 开启时 Button:onTapSelectButton() 会在 callback 返回后立即 forceRePaint()，避免重复全刷
+            local skip_repaint = G_reader_settings and not G_reader_settings:isFalse("flash_ui")
+            toast:cancel(skip_repaint)
+        end,
     }
 
     local vg = VerticalGroup:new{
@@ -172,7 +233,7 @@ function kbdlg.showProgressToast(kbpages, title_text, expected, initial_text)
         vg:resetLayout()
         UIManager:setDirty(root, "ui", frame.dimen or screen_dimen)
     end
-    function toast:cancel()
+    function toast:cancel(skip_repaint)
         if toast.cancelled then return end
         toast.cancelled = true
         kbpages.waitEpdc()
@@ -180,10 +241,17 @@ function kbdlg.showProgressToast(kbpages, title_text, expected, initial_text)
         cancel_btn:disableWithoutDimming()
         vg:resetLayout()
         UIManager:setDirty(root, "ui", frame.dimen or screen_dimen)
-        UIManager:forceRePaint()
+        if not skip_repaint then
+            UIManager:forceRePaint()
+        end
     end
     function toast:close()
-        UIManager:close(root)
+        local region = frame.dimen or screen_dimen
+        UIManager:close(root, "ui", region)
+        if not (kbpages.isExiting and kbpages.isExiting()) then
+            kbpages.waitEpdc()
+            UIManager:forceRePaint()
+        end
     end
     return toast
 end
@@ -374,21 +442,32 @@ function kbdlg.runBatchDownload(kbpages, targets, opts)
                 toast:setProgress(0, expected)
                 UIManager:forceRePaint()
                 local last_ui = -1
+                local on_poll = function()
+                    if cancel_after and not toast.cancelled then
+                        local now = socket.gettime and socket.gettime() or os.time()
+                        if (now - started) >= cancel_after then
+                            toast:cancel()
+                            return false
+                        end
+                    end
+                    if kbdlg.drainInputForCancel(toast) then return false end
+                end
                 local on_progress = function(written)
+                    -- 下载是同步阻塞调用：先排空输入队列再刷新进度，避免取消点击被重绘拖延
+                    if kbdlg.drainInputForCancel(toast) then return false end
                     local now = socket.gettime and socket.gettime() or os.time()
                     if cancel_after and not toast.cancelled and (now - started) >= cancel_after then
                         toast:cancel()
+                        return false
                     end
                     if (last_ui < 0 or now - last_ui >= 0.5) and not toast.cancelled then
                         last_ui = now
                         toast:setProgress(written, expected)
                         UIManager:forceRePaint()
                     end
-                    -- 下载是同步阻塞调用：主动处理输入队列，让「取消」按钮在当前文件内也生效
-                    if UIManager.drainInput then UIManager:drainInput() end
                     if toast.cancelled then return false end
                 end
-                local ok, err = kbdownload.to_file(book.download_url, path, dir, on_progress)
+                local ok, err = kbdownload.to_file(book.download_url, path, dir, on_progress, on_poll)
                 if ok then
                     local kept, _hash, duplicated = kbdownload.dedupeByHash(path, dir)
                     if duplicated then
@@ -497,8 +576,7 @@ function kbdlg.confirmDownloadSeries(kbpages, grid, entries)
                     T(_("正在读取系列 0/%1"), total_series))
                 local targets, skipped, failed_series, cancelled = kbpages.collectSeriesDownloadTargets(actual, nil, {
                     should_cancel = function()
-                        if UIManager.drainInput then UIManager:drainInput() end
-                        return busy_toast.cancelled
+                        return kbdlg.drainInputForCancel(busy_toast)
                     end,
                     on_progress = function(idx, total, title)
                         if busy_toast.cancelled then return end

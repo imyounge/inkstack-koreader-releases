@@ -313,7 +313,7 @@ function kbcloud.downloadBook(plugin, entry, opts)
     local path, filename, resp_headers, err_msg
     local ok_run, run_err = pcall(function()
         local r1, r2, r3 = kbdownload.download_book(
-            entry.url, dir, fallback_title, ext, opts.on_progress)
+            entry.url, dir, fallback_title, ext, opts.on_progress, opts.on_poll)
         if r1 then
             path, filename, resp_headers = r1, r2, r3
         else

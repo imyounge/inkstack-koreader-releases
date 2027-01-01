@@ -41,6 +41,7 @@ local kbcloud = require("kbcloud")
 local kbapi = require("kbapi")
 local kbcover = require("kbcover")
 local kbdownload = require("kbdownload")
+local kbfingerprint = require("kbfingerprint")
 local kbgopds = require("kbgopds")
 local kbopds = require("kbopds")
 local kbsettings = require("kbsettings")
@@ -976,7 +977,7 @@ function kbpages.showLocalFallback(plugin, opts)
             if #targets == 0 then return end
             local dlg
             dlg = ConfirmBox:new{
-                text = T(_("将删除 %1 个卷册的本地文件（含阅读进度与书签，不影响远端服务器），确定？"), #targets),
+                text = T(_("将删除 %1 个卷册的本地文件（保留阅读进度与书签，不影响远端服务器），确定？"), #targets),
                 ok_text = _("删除"),
                 ok_callback = function()
                     UIManager:close(dlg)
@@ -1010,7 +1011,7 @@ function kbpages.showLocalFallback(plugin, opts)
                         UIManager:close(dialog)
                         local confirm_dlg
                         confirm_dlg = ConfirmBox:new{
-                            text = T(_("删除《%1》的本地文件？阅读进度与书签也会一并删除，不影响远端服务器。"), item.text),
+                            text = T(_("删除《%1》的本地文件？阅读进度与书签会保留，不影响远端服务器。"), item.text),
                             ok_text = _("删除"),
                             ok_callback = function()
                                 UIManager:close(confirm_dlg)
@@ -2354,8 +2355,9 @@ function kbpages.deleteLocalSeries(title, series_key, opts)
                             if os.remove(p) then
                                 removed = removed + 1
                                 valid_cache[p] = nil
+                                kbfingerprint.remove(p)
                             end
-                        elseif mode == "directory" then
+                        elseif mode == "directory" and not name:match("%.sdr$") then
                             local sub = {}
                             local sok, siter, sstate = pcall(lfs.dir, p)
                             if sok then
@@ -2420,7 +2422,7 @@ function kbpages.cleanupStaleTempFiles()
                 if name:match("%.part$") or name:match("%.tmp$") then
                     if os.remove(p) then removed = removed + 1 end
                 end
-            elseif mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
+            elseif mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
                 scan_dir(p, depth + 1)
             end
         end
@@ -2455,7 +2457,7 @@ function kbpages.downloadStats()
                     files = files + 1
                     bytes = bytes + (attr.size or 0)
                 end
-            elseif attr and attr.mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
+            elseif attr and attr.mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
                 scan_dir(p, depth + 1)
             end
         end
@@ -2464,39 +2466,7 @@ function kbpages.downloadStats()
     return { files = files, bytes = bytes, temp = kbpages.countStaleTempFiles(), dir = root }
 end
 
-local function remove_dir_recursive(dir)
-    local ok, iter, state = pcall(lfs.dir, dir)
-    if not ok then return end
-    local names = {}
-    for name in iter, state do
-        if name ~= "." and name ~= ".." then names[#names + 1] = name end
-    end
-    for _, name in ipairs(names) do
-        local p = dir .. "/" .. name
-        local mode = lfs.attributes(p, "mode")
-        if mode == "directory" then
-            remove_dir_recursive(p)
-            lfs.rmdir(p)
-        elseif mode == "file" then
-            os.remove(p)
-        end
-    end
-    lfs.rmdir(dir)
-end
-
--- 删除某本书对应的 KOReader sidecar 目录（<书名>.sdr，含阅读进度/书签/高亮），清理下载时一并移除
-local function remove_sidecar_for(path, root)
-    root = root or kbsettings.getDownloadDir()
-    local base = path:gsub("%.[^%.%/]+$", "")
-    local candidates = { base .. ".sdr", path .. ".sdr" }
-    for _, sdir in ipairs(candidates) do
-        if isPathInside(root, sdir) and lfs.attributes(sdir, "mode") == "directory" then
-            remove_dir_recursive(sdir)
-        end
-    end
-end
-
--- 删除单本已下载书籍（含对应的 KOReader 阅读进度 sidecar <书名>.sdr 与空系列目录）
+-- 删除单本已下载书籍（保留 KOReader 阅读进度/书签/高亮 sidecar <书名>.sdr，仅清理空系列目录）
 -- 只允许删除下载根目录内的普通文件；返回 true/false
 function kbpages.deleteLocalBook(path)
     if not path or path == "" then return false end
@@ -2504,14 +2474,14 @@ function kbpages.deleteLocalBook(path)
     if not isPathInside(root, path) then return false end
     if lfs.attributes(path, "mode") ~= "file" then return false end
     if not os.remove(path) then return false end
-    remove_sidecar_for(path, root)
     valid_cache[path] = nil
+    kbfingerprint.remove(path)
     local parent = util.splitFilePathName(path)
     if parent and parent ~= "" and parent ~= root then pcall(lfs.rmdir, parent) end
     return true
 end
 
--- 清除全部本地下载：只删除下载目录内通过校验的书籍文件及其阅读 sidecar（不影响远端服务器），并移除空的系列目录
+-- 清除全部本地下载：只删除下载目录内通过校验的书籍文件（保留 .sdr 阅读进度/书签/高亮，不影响远端服务器），并移除空目录
 function kbpages.clearAllLocalDownloads()
     local removed, bytes = 0, 0
     local root = kbsettings.getDownloadDir()
@@ -2532,7 +2502,7 @@ function kbpages.clearAllLocalDownloads()
                     and kbpages.isValidLocalFile(p) then
                     targets[#targets + 1] = { path = p, size = attr.size or 0 }
                 end
-            elseif attr and attr.mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
+            elseif attr and attr.mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
                 dirs[#dirs + 1] = p
                 scan_dir(p, depth + 1)
             end
@@ -2544,7 +2514,7 @@ function kbpages.clearAllLocalDownloads()
             removed = removed + 1
             bytes = bytes + (t.size or 0)
             valid_cache[t.path] = nil
-            remove_sidecar_for(t.path, root)
+            kbfingerprint.remove(t.path)
         end
     end
     valid_cache = {}
@@ -2572,7 +2542,7 @@ function kbpages.countStaleTempFiles()
             local mode = lfs.attributes(p, "mode")
             if mode == "file" and (name:match("%.part$") or name:match("%.tmp$")) then
                 n = n + 1
-            elseif mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." then
+            elseif mode == "directory" and depth < 4 and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
                 scan_dir(p, depth + 1)
             end
         end
@@ -2623,7 +2593,7 @@ function kbpages.confirmDeleteLocal(grid, entries, opts)
         end
         return
     end
-    local confirm_text = T(_("将删除 %1 个系列的本地文件（含阅读进度与书签，不影响远端服务器），确定？"), n)
+    local confirm_text = T(_("将删除 %1 个系列的本地文件（保留阅读进度与书签，不影响远端服务器），确定？"), n)
     if #legacy_only > 0 then
         confirm_text = confirm_text .. "\n" .. T(_("另有 %1 个旧版目录将跳过，请进入系列逐本删除。"), #legacy_only)
     end
@@ -2682,7 +2652,7 @@ function kbpages.confirmDeleteVolumes(menu, entries, on_done)
     end
     local dlg
     dlg = ConfirmBox:new{
-        text = T(_("将删除 %1 个卷册的本地文件（含阅读进度与书签，不影响远端服务器），确定？"), n),
+        text = T(_("将删除 %1 个卷册的本地文件（保留阅读进度与书签，不影响远端服务器），确定？"), n),
         ok_text = _("删除"),
         ok_callback = function()
             UIManager:close(dlg)
@@ -2692,7 +2662,6 @@ function kbpages.confirmDeleteVolumes(menu, entries, on_done)
                 if e.local_path and kbpages.deleteLocalBook(e.local_path) then
                     removed = removed + 1
                     e.local_count = 0
-                    e._read_ratio = nil
                 else
                     failed = failed + 1
                 end
@@ -4062,6 +4031,86 @@ local function show_generic_book_dialog(plugin, grid, book, feed_url, feed, nav_
     UIManager:show(dialog)
 end
 
+local webdav_meta_text
+
+local function prompt_remote_update(on_update, on_open_old)
+    local dlg
+    dlg = ButtonDialog:new{
+        title = _("检测到云端文件有更新"),
+        buttons = {
+            { {
+                text = _("更新并打开"),
+                callback = function()
+                    UIManager:close(dlg)
+                    if on_update then on_update() end
+                end,
+            } },
+            { {
+                text = _("打开旧版"),
+                callback = function()
+                    UIManager:close(dlg)
+                    if on_open_old then on_open_old() end
+                end,
+            } },
+            { {
+                text = _("取消"),
+                callback = function()
+                    UIManager:close(dlg)
+                end,
+            } },
+        },
+    }
+    UIManager:show(dlg)
+end
+
+local function notify_hash_changed()
+    UIManager:scheduleIn(0.6, function()
+        if exiting then return end
+        UIManager:show(InfoMessage:new{
+            text = _("文件内容已变化，跨端进度将按新版本记录；本地书签与高亮已保留在 .sdr 中。"),
+            timeout = 4,
+        })
+    end)
+end
+
+local function refresh_generic_book_update(book, feed, feed_url, nav_item)
+    if not (book and book.kind == "book") then return end
+    local collection = (type(book.collection) == "string" and book.collection ~= "") and book.collection or nil
+    local series_title = collection or book.title or book.text or _("OPDS")
+    local skey = kbgopds.seriesKeyForEntry and kbgopds.seriesKeyForEntry(book, {
+        feed = feed,
+        feed_url = feed_url or (feed and feed.url),
+        nav_item = nav_item,
+        root_url = kbgopds.getRootUrl and kbgopds.getRootUrl(),
+    }) or kbpages.seriesKeyFor(book, { generic_opds = true })
+    skey = kbpages.normalizeSeriesKey(skey)
+    local has_update = false
+    for _, fmt in ipairs(book.formats or {}) do
+        if fmt and fmt.supported and fmt.ext then
+            local probe = {
+                title = book.title,
+                text = book.text,
+                filename = (book.title or book.text or "book") .. "." .. fmt.ext,
+                ext = fmt.ext,
+                format = fmt.ext:upper(),
+                size = book.size,
+                updated = book.updated,
+                etag = book.etag,
+                mtime = book.mtime,
+            }
+            local existing = kbpages.resolveExistingBookPath(series_title, probe, skey, { generic_opds = true })
+            if existing and kbpages.isValidLocalFile(existing)
+                and kbfingerprint.hasRemoteUpdate(existing, probe) then
+                has_update = true
+                break
+            end
+        end
+    end
+    book.has_update = has_update or nil
+    local base_meta = book.author or kbgopds.UNKNOWN_AUTHOR
+    book.meta_text = has_update and (base_meta .. " · " .. _("有更新")) or base_meta
+end
+
 local function generic_download_and_open(plugin, series_title, book, opts)
     opts = opts or {}
     if not book.download_url or book.download_url == "" then
@@ -4078,6 +4127,21 @@ local function generic_download_and_open(plugin, series_title, book, opts)
     local dir, path = kbpages.bookPath(series_title, book, skey)
     local existing_path = (not opts.force) and kbpages.resolveExistingBookPath(series_title, book, skey, opts) or nil
     if existing_path and kbpages.isValidLocalFile(existing_path) then
+        if not opts.skip_update_prompt and kbfingerprint.hasRemoteUpdate(existing_path, book) then
+            prompt_remote_update(
+                function()
+                    local next_opts = {}
+                    for k, v in pairs(opts) do next_opts[k] = v end
+                    next_opts.force = true
+                    next_opts.skip_update_prompt = true
+                    generic_download_and_open(plugin, series_title, book, next_opts)
+                end,
+                function()
+                    kbpages.openLocalFile(plugin, existing_path, opts)
+                end
+            )
+            return
+        end
         logger.info("KavitaBooks: generic OPDS already downloaded, open directly", existing_path)
         kbpages.openLocalFile(plugin, existing_path, opts)
         return
@@ -4092,12 +4156,22 @@ local function generic_download_and_open(plugin, series_title, book, opts)
         if not cell and grid and opts.entry and grid.cell_by_entry then
             cell = grid.cell_by_entry[opts.entry]
         end
+        local kbdlg = require("kbdlg")
         local cancel_after = opts.cancel_after
         local started = socket.gettime()
         local last_ui = -1
-        local on_progress = function(written)
+        local on_poll = function()
             if cancel_after and not toast.cancelled and (socket.gettime() - started) >= cancel_after then
                 toast:cancel()
+                return false
+            end
+            if kbdlg.drainInputForCancel(toast) then return false end
+        end
+        local on_progress = function(written)
+            if kbdlg.drainInputForCancel(toast) then return false end
+            if cancel_after and not toast.cancelled and (socket.gettime() - started) >= cancel_after then
+                toast:cancel()
+                return false
             end
             local now = socket.gettime()
             if (last_ui < 0 or now - last_ui >= 0.5) and not toast.cancelled then
@@ -4108,14 +4182,13 @@ local function generic_download_and_open(plugin, series_title, book, opts)
                 end
                 UIManager:forceRePaint()
             end
-            if UIManager.drainInput then UIManager:drainInput() end
             if toast.cancelled then return false end
         end
         local ext = tostring(book.ext or book.format or "epub"):lower():gsub("[^%w]", "")
         if ext == "" then ext = "epub" end
         local fallback_name = book.filename or book.download_name or book.title or book.text or "book"
         local path, filename_or_err, resp_headers = kbdownload.download_book(
-            book.download_url, dir, fallback_name, ext, on_progress)
+            book.download_url, dir, fallback_name, ext, on_progress, on_poll)
         toast:close()
         if cell then cell:clearProgress() end
         if not path then
@@ -4140,7 +4213,20 @@ local function generic_download_and_open(plugin, series_title, book, opts)
         book.filename = filename
         book.saved_path = path
         book.local_filename = filename
+        local _fp_rec, hash_changed = kbfingerprint.record(path, book, resp_headers)
+        book.has_update = nil
+        if book.webdav then
+            book.meta_text = webdav_meta_text(book, false)
+        else
+            book.meta_text = book.author or kbgopds.UNKNOWN_AUTHOR
+        end
+        if opts.entry and opts.entry ~= book then
+            opts.entry.has_update = nil
+            opts.entry.meta_text = book.meta_text
+        end
+        if grid and grid.refreshLocalStatus then grid:refreshLocalStatus() end
         logger.info("KavitaBooks: generic OPDS downloaded", path)
+        if hash_changed then notify_hash_changed() end
         kbpages.openLocalFile(plugin, path, opts)
     end)
 end
@@ -4277,8 +4363,8 @@ showGenericFeed = function(plugin, feed_url, opts)
         for entry_i, e in ipairs(opts.entries or feed.entries or {}) do
             if e.kind == "book" then
                 e.cover_url = e.cover
-                e.meta_text = e.author or kbgopds.UNKNOWN_AUTHOR
                 e._gopds_feed_url = feed_url
+                refresh_generic_book_update(e, feed, feed_url, opts.nav_item)
                 entries[#entries + 1] = e
             elseif e.kind == "nav" then
                 e.cover_url = nil
@@ -4344,8 +4430,8 @@ showGenericFeed = function(plugin, feed_url, opts)
             for entry_i, e in ipairs(nf.entries or {}) do
                 if e.kind == "book" then
                     e.cover_url = e.cover
-                    e.meta_text = e.author or kbgopds.UNKNOWN_AUTHOR
                     e._gopds_feed_url = feed_url
+                    refresh_generic_book_update(e, nf, feed_url, opts.nav_item)
                     out[#out + 1] = e
                 elseif e.kind == "nav" then
                     e.cover_url = nil
@@ -4595,8 +4681,8 @@ showGenericHome = function(plugin, opts)
                 if e.kind == "book" then
                     e.generic_opds = true
                     e.cover_url = e.cover
-                    e.meta_text = e.author or kbgopds.UNKNOWN_AUTHOR
                     e._gopds_feed_url = base.recent_feed.url
+                    refresh_generic_book_update(e, base.recent_feed, base.recent_feed.url, base.recent_nav)
                     recent_books[#recent_books + 1] = e
                     if #recent_books >= 12 then break end
                 end
@@ -4640,8 +4726,8 @@ showGenericHome = function(plugin, opts)
             items[#items + 1] = { kind = "header", text = h }
             for _, e in ipairs(base.root_books) do
                 e.cover_url = e.cover
-                e.meta_text = e.author or kbgopds.UNKNOWN_AUTHOR
                 e._gopds_feed_url = root_url
+                refresh_generic_book_update(e, base.root_feed, root_url, nil)
                 items[#items + 1] = e
             end
         end
@@ -4762,13 +4848,24 @@ kbpages.showGenericHome = showGenericHome
 -- WebDAV 书源（FR-19 / 阶段 3）：根/多级目录 → 自然序卷册 → 下载打开
 ------------------------------------------------------------------------
 
-local function webdav_meta_text(e, is_dir)
+webdav_meta_text = function(e, is_dir)
     if is_dir then return _("目录") end
     local parts = {}
     if e.format and e.format ~= "" then parts[#parts + 1] = e.format end
     if type(e.size) == "number" then parts[#parts + 1] = kbpages.humanSize(e.size) end
     if type(e.mtime) == "number" then parts[#parts + 1] = os.date("%Y-%m-%d", e.mtime) end
+    if e.has_update then parts[#parts + 1] = _("有更新") end
     return table.concat(parts, " · ")
+end
+
+local function refresh_webdav_book_update(book, dir_title)
+    if not (book and book.webdav) then return end
+    local series_title = (dir_title and dir_title ~= "") and dir_title or (book.title or book.text or _("WebDAV"))
+    local existing = kbpages.resolveExistingBookPath(series_title, book, nil, { webdav = true })
+    local has_update = existing and kbpages.isValidLocalFile(existing)
+        and kbfingerprint.hasRemoteUpdate(existing, book) or false
+    book.has_update = has_update or nil
+    book.meta_text = webdav_meta_text(book, false)
 end
 
 local function make_webdav_book(entry, dir_relpath)
@@ -4786,6 +4883,7 @@ local function make_webdav_book(entry, dir_relpath)
         format = entry.format or ext:upper(),
         size = entry.size,
         mtime = entry.mtime,
+        etag = entry.etag,
         download_url = entry.url,
         webdav = true,
         hide_badge = true,
@@ -4993,6 +5091,7 @@ showWebdavDir = function(plugin, relpath, opts)
         for fe_i, fe in ipairs(data.files or {}) do
             local b = make_webdav_book(fe, rel)
             if webdav_match_filter(b, filter) then
+                refresh_webdav_book_update(b, title)
                 nfiles = nfiles + 1
                 items[#items + 1] = b
             end
@@ -5234,7 +5333,10 @@ showWebdavHome = function(plugin, opts)
         end
         for fe_i, fe in ipairs(base.data.files or {}) do
             local b = make_webdav_book(fe, "")
-            if webdav_match_filter(b, filter) then files_f[#files_f + 1] = b end
+            if webdav_match_filter(b, filter) then
+                refresh_webdav_book_update(b, "")
+                files_f[#files_f + 1] = b
+            end
         end
         local local_recent = scan_local_reading_records(12)
         local grid
@@ -5403,9 +5505,14 @@ local function open_cloud_book(plugin, grid, entry)
             run_connected(function()
                 local toast = show_progress_toast(T(_("正在下载：%1"), entry.title), nil)
                 local cell = grid and grid.cell_by_entry and grid.cell_by_entry[entry]
+                local kbdlg = require("kbdlg")
                 local started = socket.gettime()
                 local last_ui = -1
+                local on_poll = function()
+                    if kbdlg.drainInputForCancel(toast) then return false end
+                end
                 local on_progress = function(written)
+                    if kbdlg.drainInputForCancel(toast) then return false end
                     local now = socket.gettime()
                     if (last_ui < 0 or now - last_ui >= 0.5) and not toast.cancelled then
                         last_ui = now
@@ -5413,10 +5520,9 @@ local function open_cloud_book(plugin, grid, entry)
                         if cell then cell:setProgress(nil, kbpages.humanSize(written)) end
                         UIManager:forceRePaint()
                     end
-                    if UIManager.drainInput then UIManager:drainInput() end
                     if toast.cancelled then return false end
                 end
-                local path, filename = kbcloud.downloadBook(plugin, entry, { on_progress = on_progress })
+                local path, filename = kbcloud.downloadBook(plugin, entry, { on_progress = on_progress, on_poll = on_poll })
                 toast:close()
                 if cell then cell:clearProgress() end
                 if not path then
@@ -6696,6 +6802,7 @@ local function series_entry_meta(e)
         end
     end
     local downloaded = kbpages.isValidLocalFile(e.local_path)
+    local has_update = downloaded and e.has_update
     local function build(with_details)
         local parts = {}
         if status then parts[#parts + 1] = status end
@@ -6704,7 +6811,11 @@ local function series_entry_meta(e)
             if b.size then parts[#parts + 1] = b.size end
         end
         if plabel then parts[#parts + 1] = plabel end
-        if downloaded then parts[#parts + 1] = _("已下载") end
+        if has_update then
+            parts[#parts + 1] = _("有更新")
+        elseif downloaded then
+            parts[#parts + 1] = _("已下载")
+        end
         return table.concat(parts, " · ")
     end
     local full = build(true)
@@ -6780,6 +6891,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
         local is_local = kbpages.isValidLocalFile(entry.local_path)
         entry.book._is_local = is_local
         entry.local_count = is_local and 1 or 0
+        entry.has_update = (is_local and kbfingerprint.hasRemoteUpdate(entry.local_path, entry.book)) or nil
         entry._read_ratio = kbpages.bookReadRatio(entry)
         if entry.kind == "book" and entry.book and entry.book.is_continue then
             entry.bold = true
@@ -6910,7 +7022,7 @@ function kbpages.showSeriesMenu(plugin, title, series_item, books, opts)
                         -- 删除不可恢复：与多选删除一致，先二次确认，确认后才删
                         local confirm_dlg
                         confirm_dlg = ConfirmBox:new{
-                            text = T(_("删除《%1》的本地文件？阅读进度与书签也会一并删除，不影响远端服务器。"), item.text),
+                            text = T(_("删除《%1》的本地文件？阅读进度与书签会保留，不影响远端服务器。"), item.text),
                             ok_text = _("删除"),
                             ok_callback = function()
                                 UIManager:close(confirm_dlg)
@@ -7196,6 +7308,21 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
     if not opts.force then
         local existing = kbpages.resolveExistingBookPath(series_title, book, skey, opts)
         if existing then
+            if not opts.skip_update_prompt and kbfingerprint.hasRemoteUpdate(existing, book) then
+                prompt_remote_update(
+                    function()
+                        local next_opts = {}
+                        for k, v in pairs(opts) do next_opts[k] = v end
+                        next_opts.force = true
+                        next_opts.skip_update_prompt = true
+                        kbpages.downloadAndOpen(plugin, series_title, book, next_opts)
+                    end,
+                    function()
+                        kbpages.openLocalFile(plugin, existing, opts)
+                    end
+                )
+                return
+            end
             logger.info("KavitaBooks: already downloaded, open directly", existing)
             kbpages.openLocalFile(plugin, existing, opts)
             return
@@ -7219,13 +7346,24 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
             cell = grid.cell_by_entry[opts.entry]
         end
         -- 仅测试钩子（devAuto）使用：下载开始若干秒后自动触发同一取消路径
+        local kbdlg = require("kbdlg")
         local cancel_after = opts.cancel_after
         local started = socket.gettime()
         local last_ui = -1
         local dev_dumped = false
-        local on_progress = function(written)
+        local on_poll = function()
             if cancel_after and not toast.cancelled and (socket.gettime() - started) >= cancel_after then
                 toast:cancel()
+                return false
+            end
+            if kbdlg.drainInputForCancel(toast) then return false end
+        end
+        local on_progress = function(written)
+            -- 下载是同步阻塞调用：先排空输入队列再刷新进度，避免取消点击被重绘拖延
+            if kbdlg.drainInputForCancel(toast) then return false end
+            if cancel_after and not toast.cancelled and (socket.gettime() - started) >= cancel_after then
+                toast:cancel()
+                return false
             end
             -- 进度 UI 最多每 0.5 秒刷新一次：每次刷新都要等 EPDC 扫描完成，回调过频会拖慢下载。
             local now = socket.gettime()
@@ -7255,15 +7393,13 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
                 pcall(function() Device.screen.bb:writePNG(opts.dev_dump_path) end)
                 logger.info("KavitaBooks: devAuto dldump", opts.dev_dump_path)
             end
-            -- 下载是同步阻塞调用：主动抽取并处理输入队列，让「取消」按钮点击生效
-            if UIManager.drainInput then
-                UIManager:drainInput()
-            end
             if toast.cancelled then
                 return false
             end
         end
-        local ok, err = kbdownload.to_file(book.download_url, path, dir, on_progress)
+        local ok, err_or_headers = kbdownload.to_file(book.download_url, path, dir, on_progress, on_poll)
+        local err = (not ok) and err_or_headers or nil
+        local resp_headers = ok and err_or_headers or nil
         toast:close()
         if cell then cell:clearProgress() end
         if not ok then
@@ -7295,10 +7431,16 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
             if dir and dir ~= kbsettings.getDownloadDir() then pcall(lfs.rmdir, dir) end
         end
         logger.info("KavitaBooks: downloaded", path)
+        local _fp_rec, hash_changed = kbfingerprint.record(path, book, resp_headers)
         if opts.book_entry then
-            if cell then cell:setLocalCount(1) end
             opts.book_entry._is_local = true
             opts.book_entry.local_path = path
+            opts.book_entry.local_count = 1
+            opts.book_entry.has_update = nil
+            local m, cm = series_entry_meta(opts.book_entry)
+            opts.book_entry.meta_text = m
+            opts.book_entry.mandatory = cm
+            if cell then cell:setLocalCount(1, false) end
             if opts.book_grid and opts.book_grid.refreshLocalStatus then
                 opts.book_grid:refreshLocalStatus()
             end
@@ -7310,6 +7452,7 @@ function kbpages.downloadAndOpen(plugin, series_title, book, opts)
         elseif grid and grid.refreshLocalStatus then
             grid:refreshLocalStatus()
         end
+        if hash_changed then notify_hash_changed() end
         kbpages.openLocalFile(plugin, path, opts)
     end)
 end

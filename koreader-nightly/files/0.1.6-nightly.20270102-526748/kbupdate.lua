@@ -557,7 +557,20 @@ function kbupdate.install(manifest, manifest_url, opts)
             end
             return report(file_written)
         end
-        local dok, derr = kbdownload.to_file(remote_url, staged, parent, cb)
+        local poll_cb
+        if opts.on_poll then
+            poll_cb = function()
+                if cancelled or oversize then return false end
+                local pok, res = pcall(opts.on_poll)
+                if not pok then
+                    logger.warn("KavitaBooks: update poll callback error", res)
+                elseif res == false then
+                    cancelled = true
+                    return false
+                end
+            end
+        end
+        local dok, derr = kbdownload.to_file(remote_url, staged, parent, cb, poll_cb)
         if not dok then
             remove_tree(work_dir)
             if oversize then

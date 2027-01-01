@@ -38,7 +38,7 @@ local kboffline = require("kboffline")
 
 local PLUGIN_VERSION = "0.1.6-nightly.20270102"
 -- 清单 version_code 单调递增，与 0.x 版本号数字无关；比较升级优先看该整数。
-local PLUGIN_VERSION_CODE = 526710
+local PLUGIN_VERSION_CODE = 526748
 
 -- 提示时长口径：成功 / 轻提示 2–3s；错误 / 失败（带具体原因）≥6s
 local TIMEOUT_SUCCESS = 3
@@ -1578,7 +1578,7 @@ function KavitaBooks:confirmClearLocalDownloads(on_done)
     end
     local dlg
     dlg = ConfirmBox:new{
-        text = T(_("将删除本机已下载的 %1 个文件（共 %2，不影响远端服务器），确定？"),
+        text = T(_("将删除本机已下载的 %1 个文件（共 %2，保留阅读进度与书签，不影响远端服务器），确定？"),
             stats.files, kbpages.humanSize(stats.bytes)),
         ok_text = _("删除"),
         ok_callback = function()
@@ -1874,9 +1874,19 @@ function KavitaBooks:runUpdate(res, on_back)
     local cancel_after = is_dev and tonumber(os.getenv("KAVITA_DEV_UPDATE_CANCEL_AFTER") or "") or nil
     local dump_at = is_dev and tonumber(os.getenv("KAVITA_DEV_UPDATE_DUMP_AT") or "") or nil
     local dump_path = is_dev and os.getenv("KAVITA_DEV_UPDATE_DUMP_PATH") or nil
-    local on_progress = function(written, expected)
+    local kbdlg = require("kbdlg")
+    local on_poll = function()
         if cancel_after and not toast.cancelled and (socket.gettime() - started) >= cancel_after then
             toast:cancel()
+            return false
+        end
+        if kbdlg.drainInputForCancel(toast) then return false end
+    end
+    local on_progress = function(written, expected)
+        if kbdlg.drainInputForCancel(toast) then return false end
+        if cancel_after and not toast.cancelled and (socket.gettime() - started) >= cancel_after then
+            toast:cancel()
+            return false
         end
         local now = socket.gettime()
         local need_dump = dump_at and dump_path and not dumped and expected > 0
@@ -1894,13 +1904,10 @@ function KavitaBooks:runUpdate(res, on_back)
             pcall(function() Device.screen.bb:writePNG(dump_path) end)
             logger.info("KavitaBooks: devAuto update dump", dump_path)
         end
-        if UIManager.drainInput then UIManager:drainInput() end
         if toast.cancelled then return false end
     end
-    local ok, err = kbupdate.install(manifest, res.manifest_url, { on_progress = on_progress })
+    local ok, err = kbupdate.install(manifest, res.manifest_url, { on_progress = on_progress, on_poll = on_poll })
     toast:close()
-    if kbpages.waitEpdc then kbpages.waitEpdc() end
-    UIManager:forceRePaint()
     if not ok then
         if err == "cancelled" or toast.cancelled then
             logger.info("KavitaBooks: plugin update cancelled")

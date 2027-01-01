@@ -3,14 +3,14 @@
   "app": "KavitaBooks",
   "name": "墨栈 InkStack",
   "version": "0.1.6",
-  "version_code": 526710,
+  "version_code": 526748,
   "version_name": "0.1.6-nightly.20270102",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2027-01-01T18:31:14+00:00",
-  "notes": "墨栈 InkStack KOReader Nightly（0.1.6-nightly.20270102）\n\n本次更新内容：\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 新增在插件书架页顶部（标题栏与工具栏区域）下滑唤出 KOReader 菜单栏，并在左上角 `☰` 菜单底部增加「KOReader 菜单…」保底入口；已停留在墨栈页时点顶栏墨栈图标仅关闭菜单，不重复叠页；从该菜单打开书籍前自动收起墨栈页。\n- 修复点根页 `×` →「退出 KOReader」后偶发仍停留在插件页面未完全退出的问题：统一走 `prepareForExit()` 并置位退出守卫（拦截在途 `NetworkMgr:runWhenConnected`、`handleDocumentClosed`、`fm_restore_check`、`scheduleBackgroundProbe`、`…\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自下一稳定版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
-  "files_base": "files/0.1.6-nightly.20270102-526710",
-  "total_size": 999858,
+  "published_at": "2027-01-01T19:08:35+00:00",
+  "notes": "墨栈 InkStack KOReader Nightly（0.1.6-nightly.20270102）\n\n本次更新内容：\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 新增在插件书架页顶部（标题栏与工具栏区域）下滑唤出 KOReader 菜单栏，并在左上角 `☰` 菜单底部增加「KOReader 菜单…」保底入口；已停留在墨栈页时点顶栏墨栈图标仅关闭菜单，不重复叠页；从该菜单打开书籍前自动收起墨栈页。\n- 修复点根页 `×` →「退出 KOReader」后偶发仍停留在插件页面未完全退出的问题：统一走 `prepareForExit()` 并置位退出守卫（拦截在途 `NetworkMgr:runWhenConnected`、`handleDocumentClosed`、`fm_restore_check`、`scheduleBackgroundProbe`、`…\n- 修复下载书籍与插件更新时点击「取消」响应迟缓或无反应的问题：新增有上限的 `kbdlg.drainInputForCancel()`（SDL 平台允许空轮询 20 次推进 Cocoa 事件循环）并先排空输入队列再刷新进度，`kbdownload.to_file` / `download_book` / `kbcloud.downloadBook` / `k…\n- 删除本地书籍保留 `.sdr` 阅读进度与书签，并新增云端文件更新检测（`kbfingerprint.lua`）：下载完成时记录服务端元数据快照（ETag / Content-Length / Last-Modified / updated）与本地 `partialMD5`…\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自下一稳定版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
+  "files_base": "files/0.1.6-nightly.20270102-526748",
+  "total_size": 1022530,
   "files": [
     {
       "path": "_meta.lua",
@@ -29,8 +29,8 @@
     },
     {
       "path": "kbcloud.lua",
-      "size": 14851,
-      "sha256": "d3e0d44c1b45f1055df78ebe08740044f0deec5e487c2c40cdae701af8ef7fa0"
+      "size": 14865,
+      "sha256": "c83fce94fe923cfbed721ee046f7a3c8e79521cf6458051fde459cfae3d8b852"
     },
     {
       "path": "kbcookie.lua",
@@ -44,13 +44,18 @@
     },
     {
       "path": "kbdlg.lua",
-      "size": 24780,
-      "sha256": "e4ccd1f272a2b929b8fe2d9aaa84e90f11bdc73626b2c240b6b1b2694ab65f6a"
+      "size": 28657,
+      "sha256": "baf3b86628828001a51f846cf7624b6e32de0f7003082f0bfd8b48a8bb9893b4"
     },
     {
       "path": "kbdownload.lua",
-      "size": 24022,
-      "sha256": "8d1603b4de0c9ee58172923536c8bc4fbde9c5adc578fd4e81f99830cd44d367"
+      "size": 25421,
+      "sha256": "88be6205a1cea950874c8969393d1a1a2cd864f73cbb1edb84a86ffef99924ba"
+    },
+    {
+      "path": "kbfingerprint.lua",
+      "size": 7924,
+      "sha256": "7aa3f7a97583bdc0b4cd01a24a5c393ef47e9b350f161f9046acbb575b982b66"
     },
     {
       "path": "kbgopds.lua",
@@ -59,8 +64,8 @@
     },
     {
       "path": "kbgrid.lua",
-      "size": 135827,
-      "sha256": "fa006640a7edc811c1b23f26272c10f82f3e75a84f1444eaae01c21c41b629c6"
+      "size": 137422,
+      "sha256": "a96a44b2c5dde3be6b5fbecbe65af46ab1fa1f28fd241f512edb20bc1205c017"
     },
     {
       "path": "kbi18n.lua",
@@ -69,8 +74,8 @@
     },
     {
       "path": "kblocale.lua",
-      "size": 64591,
-      "sha256": "55c53febc0023a1881a97b637a7a2d6de923a05071c72a621fcc63e537031603"
+      "size": 65137,
+      "sha256": "204b9622a1caec236a38fa21c817d2fdafd4808bc1427c92d4b1db9282631562"
     },
     {
       "path": "kboffline.lua",
@@ -84,8 +89,8 @@
     },
     {
       "path": "kbpages.lua",
-      "size": 303867,
-      "sha256": "4b4e5b46be337a7194c01a1b026abda5951ce154f897cc1535b4a348d3c90357"
+      "size": 310403,
+      "sha256": "d1fe00e519805f94f71184ba2baa1d88cfc02caa462e1cfe67ee3c82597483bd"
     },
     {
       "path": "kbparser.lua",
@@ -109,8 +114,8 @@
     },
     {
       "path": "kbupdate.lua",
-      "size": 23022,
-      "sha256": "7c005ff7813c3fc31b27638754cb00d159c5cccc5f64a915e46c50245dfebc82"
+      "size": 23502,
+      "sha256": "6a01077773736898de8742769a721523871c87ff044beab5f02607405f8dfb01"
     },
     {
       "path": "kbwebdav.lua",
@@ -129,8 +134,8 @@
     },
     {
       "path": "main.lua",
-      "size": 110382,
-      "sha256": "ba08c271db45dd4e7c5765e432b0495a496f62136374fd915cad00d17955dd7e"
+      "size": 110683,
+      "sha256": "b9078ac54b3651c313020861b110cd9fae1c6a51aba4b8fc6960d1593ed080a4"
     },
     {
       "path": "icons/cloud.svg",
@@ -149,6 +154,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 258991,
-  "zip_sha256": "2ffe241e39ff47f89abcdbc5cffee1276886a27615f74e9935d382b6df2fab4c"
+  "zip_size": 264995,
+  "zip_sha256": "e7ea97765c30d656506c5c0e95a4f37b22a12fa6afc95ea6f26ae0c316cedd20"
 }

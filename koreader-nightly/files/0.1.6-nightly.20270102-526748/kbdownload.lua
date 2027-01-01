@@ -197,11 +197,15 @@ function kbdownload.replaceFile(tmp, dest_path)
     return nil, rerr2 or rerr
 end
 
+-- 书籍下载输入轮询最小间隔（秒）：与进度节流（128 KB / 0.2s）解耦，保证慢速下载也能迅速响应取消
+local POLL_INTERVAL_SEC = 0.03
+
 -- 下载 remote_url 到 dest_path（dir_path 可省略，用于确保目录存在）
 -- on_progress（可选）：节流回调 on_progress(written_bytes)；
---   若回调返回 false 表示用户取消 → 中断传输、删除 .part、返回 nil, "cancelled"
--- 返回 true 或 nil, err（失败/取消都会清理 .part 临时文件）
-function kbdownload.to_file(remote_url, dest_path, dir_path, on_progress)
+-- on_poll（可选）：高频轻量轮询回调 on_poll()（约每 30ms 调用一次，用于排空输入队列）；
+--   任一回调返回 false 表示用户取消 → 中断传输、删除 .part、返回 nil, "cancelled"
+-- 返回 true, response_headers 或 nil, err（失败/取消都会清理 .part 临时文件）
+function kbdownload.to_file(remote_url, dest_path, dir_path, on_progress, on_poll)
     if not remote_url or remote_url == "" then
         return nil, _("下载地址为空")
     end
@@ -219,6 +223,7 @@ function kbdownload.to_file(remote_url, dest_path, dir_path, on_progress)
     local written = 0
     local last_report = 0
     local last_time = 0
+    local last_poll = 0
     local cancelled = false
     local too_large = false
     local sink = function(chunk, err)
@@ -235,9 +240,18 @@ function kbdownload.to_file(remote_url, dest_path, dir_path, on_progress)
                 too_large = true
                 return nil, "response too large"
             end
-            if on_progress then
+            if on_poll or on_progress then
                 local now = socket.gettime and socket.gettime() or os.time()
-                if written - last_report >= 131072 or (now - last_time) >= 0.2 then
+                if on_poll and (now - last_poll) >= POLL_INTERVAL_SEC then
+                    last_poll = now
+                    local okp, res = pcall(on_poll)
+                    if not okp then
+                        logger.warn("KavitaBooks: poll callback error", res)
+                    elseif res == false then
+                        cancelled = true
+                    end
+                end
+                if not cancelled and on_progress and (written - last_report >= 131072 or (now - last_time) >= 0.2) then
                     last_report = written
                     last_time = now
                     local okp, res = pcall(on_progress, written)
@@ -293,7 +307,7 @@ function kbdownload.to_file(remote_url, dest_path, dir_path, on_progress)
         -- 二次失败会把 .bak 改回原名，旧书不会丢（不再「先删旧文件再重试」）。
         local renamed, rerr = kbdownload.replaceFile(tmp, dest_path)
         if renamed then
-            return true
+            return true, headers
         end
         util.removeFile(tmp)
         return nil, _("保存文件失败：") .. tostring(rerr)
@@ -464,8 +478,9 @@ local function responseHeader(headers, name)
 end
 
 -- 通用 OPDS 下载：先流式写入临时 .part，再按 Content-Disposition / fallback_title 命名
+-- on_poll（可选）：高频轻量轮询回调（约每 30ms 调用一次），返回 false 中断下载
 -- 返回 dest_path, filename, response_headers；失败返回 nil, err
-function kbdownload.download_book(remote_url, dir_path, fallback_title, ext, on_progress)
+function kbdownload.download_book(remote_url, dir_path, fallback_title, ext, on_progress, on_poll)
     if not remote_url or remote_url == "" then
         return nil, _("下载地址为空")
     end
@@ -486,6 +501,7 @@ function kbdownload.download_book(remote_url, dir_path, fallback_title, ext, on_
     local written = 0
     local last_report = 0
     local last_time = 0
+    local last_poll = 0
     local cancelled = false
     local too_large = false
     local write_err
@@ -502,9 +518,18 @@ function kbdownload.download_book(remote_url, dir_path, fallback_title, ext, on_
                 too_large = true
                 return nil, "response too large"
             end
-            if on_progress then
+            if on_poll or on_progress then
                 local now = socket.gettime and socket.gettime() or os.time()
-                if written - last_report >= 131072 or (now - last_time) >= 0.2 then
+                if on_poll and (now - last_poll) >= POLL_INTERVAL_SEC then
+                    last_poll = now
+                    local okp, res = pcall(on_poll)
+                    if not okp then
+                        logger.warn("KavitaBooks: poll callback error", res)
+                    elseif res == false then
+                        cancelled = true
+                    end
+                end
+                if not cancelled and on_progress and (written - last_report >= 131072 or (now - last_time) >= 0.2) then
                     last_report = written
                     last_time = now
                     local okp, res = pcall(on_progress, written)

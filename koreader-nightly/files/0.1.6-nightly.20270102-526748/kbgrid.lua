@@ -384,34 +384,69 @@ function KbCell:requestRepaint()
     set_dirty_safe(menu.show_parent or menu, "ui", region)
 end
 
--- 云端状态徽标：未下载 = 白底黑边 + 云端图标；已下载 = 黑底白边 + 云端带勾（多卷显示本数）
-local function build_local_badge(count, fs)
+-- 云端状态徽标：未下载 = 白底黑边 + 云端图标；已下载 = 黑底白边 + 云端带勾（多卷显示本数）；有更新 = 黑底白字提示
+local function build_local_badge(count, fs, has_update)
     count = count or 0
     local downloaded = count > 0
     fs = fs or 18
     local compact = fs < 12
     local icon_fs = compact and math.max(7, math.floor(fs * 0.8)) or math.max(9, math.floor(fs * 0.85))
     local icon_d = px(icon_fs)
-    local row = HorizontalGroup:new{
-        align = "center",
-        ImageWidget:new{
-            file = downloaded and CLOUD_CHECK_ICON or CLOUD_ICON,
-            width = icon_d,
-            height = icon_d,
-            scale_factor = 0,
-            is_icon = true,
-            invert = downloaded,
-            file_do_cache = true,
-        },
-    }
-    if downloaded and count > 1 then
-        table.insert(row, HorizontalSpan:new{ width = math.max(1, px(1)) })
-        table.insert(row, TextWidget:new{
-            text = tostring(count),
-            face = Font:getFace("cfont", math.max(8, math.floor(fs * 0.72))),
-            bold = true,
-            fgcolor = Blitbuffer.COLOR_WHITE,
-        })
+    local row
+    if downloaded and has_update then
+        if compact then
+            row = HorizontalGroup:new{
+                align = "center",
+                ImageWidget:new{
+                    file = CLOUD_CHECK_ICON,
+                    width = icon_d,
+                    height = icon_d,
+                    scale_factor = 0,
+                    is_icon = true,
+                    invert = true,
+                    file_do_cache = true,
+                },
+                HorizontalSpan:new{ width = math.max(1, px(1)) },
+                TextWidget:new{
+                    text = "!",
+                    face = Font:getFace("cfont", math.max(8, math.floor(fs * 0.78))),
+                    bold = true,
+                    fgcolor = Blitbuffer.COLOR_WHITE,
+                },
+            }
+        else
+            row = HorizontalGroup:new{
+                align = "center",
+                TextWidget:new{
+                    text = _("更新"),
+                    face = Font:getFace("cfont", math.max(9, math.floor(fs * 0.68))),
+                    bold = true,
+                    fgcolor = Blitbuffer.COLOR_WHITE,
+                },
+            }
+        end
+    else
+        row = HorizontalGroup:new{
+            align = "center",
+            ImageWidget:new{
+                file = downloaded and CLOUD_CHECK_ICON or CLOUD_ICON,
+                width = icon_d,
+                height = icon_d,
+                scale_factor = 0,
+                is_icon = true,
+                invert = downloaded,
+                file_do_cache = true,
+            },
+        }
+        if downloaded and count > 1 then
+            table.insert(row, HorizontalSpan:new{ width = math.max(1, px(1)) })
+            table.insert(row, TextWidget:new{
+                text = tostring(count),
+                face = Font:getFace("cfont", math.max(8, math.floor(fs * 0.72))),
+                bold = true,
+                fgcolor = Blitbuffer.COLOR_WHITE,
+            })
+        end
     end
     local pad_v = compact and math.max(1, px(1)) or math.max(1, px(1.5))
     local pad_h = compact and math.max(2, px(2)) or math.max(2, px(3))
@@ -429,13 +464,13 @@ local function build_local_badge(count, fs)
     }
 end
 
-function KbCell:buildBadge(count)
+function KbCell:buildBadge(count, has_update)
     local fs = self.menu.title_font_size or 18
     if self.menu.view_mode == "list" then
         -- 列表模式小封面较窄，徽标要更紧凑，避免盖住封面主体
         fs = math.max(8, math.floor(fs * 0.5))
     end
-    return build_local_badge(count, fs)
+    return build_local_badge(count, fs, has_update)
 end
 
 function KbCell:buildCheckbox(selected)
@@ -588,6 +623,7 @@ function KbCell:refreshOverlays()
     local pi, ri = self.progress_info, self.read_info
     local sig = table.concat({
         tostring(self.entry.local_count or 0),
+        tostring(self.entry.has_update and true or false),
         tostring(pi and pi.ratio or "-"), tostring(pi and pi.text or "-"),
         tostring(ri and ri.ratio or "-"), tostring(ri and ri.text or "-"),
         tostring(menu and menu.selection_mode or false),
@@ -613,7 +649,7 @@ function KbCell:refreshOverlays()
         and not self.entry.hide_badge and not self.entry.generic_opds and not self.entry.webdav then
         -- 所有书都显示云端状态：未下载=云端图标；已下载=云端+勾（多卷显示已下载本数）
         -- 通用 OPDS 不展示 Kavita 风格的云端/进度装饰（D-28）
-        items[#items + 1] = { widget = self:buildBadge(count), ax = "right", ay = "top", dx = px(4), dy = px(4) }
+        items[#items + 1] = { widget = self:buildBadge(count, self.entry.has_update), ax = "right", ay = "top", dx = px(4), dy = px(4) }
     end
     if self.check_holder then
         -- 列表模式：勾选框放行首单独一列（封面之前），不再压在封面上
@@ -652,8 +688,9 @@ function KbCell:clearProgress()
     end
 end
 
-function KbCell:setLocalCount(n)
+function KbCell:setLocalCount(n, has_update)
     self.entry.local_count = n or 0
+    if has_update ~= nil then self.entry.has_update = has_update and true or false end
     self:refreshOverlays()
     self:requestRepaint()
 end
@@ -2841,9 +2878,9 @@ local function make_row_cover(w, h, fs)
         box:freeCover()
         self.loaded = box.loaded
     end
-    function stack:setLocalCount(count)
-        -- 始终显示云端状态徽标（0 = 云端图标，>0 = 云端+勾+可选数量）
-        self._badge = build_local_badge(count or 0, badge_fs)
+    function stack:setLocalCount(count, has_update)
+        -- 始终显示云端状态徽标（0 = 云端图标，>0 = 云端+勾+可选数量，有更新 = 云端+勾+!）
+        self._badge = build_local_badge(count or 0, badge_fs, has_update)
         local items = {
             { widget = CenterContainer:new{ dimen = Geom:new{ x = 0, y = 0, w = w, h = h }, box }, ax = "center", ay = "center" },
             { widget = self._badge, ax = "right", ay = "top", dx = px(2), dy = px(2) },
@@ -3027,7 +3064,7 @@ function KbListMenu:_applySelectionState()
                 item._cover_w = cover_w
                 item._cover_h = cover_h
             end
-            item._coverbox:setLocalCount(item.local_count or 0)
+            item._coverbox:setLocalCount(item.local_count or 0, item.has_update)
             if self.selection_mode then
                 local selected = self.sel_selected and self.sel_selected[item] and true or false
                 item._check_d = d
