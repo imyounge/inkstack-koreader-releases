@@ -2,14 +2,14 @@
   "schema": 1,
   "app": "KavitaBooks",
   "name": "墨栈 InkStack",
-  "version": "0.1.6",
-  "version_code": 526748,
-  "version_name": "0.1.6-nightly.20270102",
+  "version": "0.1.7",
+  "version_code": 526752,
+  "version_name": "0.1.7-nightly.20270102",
   "channel": "nightly",
   "min_koreader": "v2020.01",
-  "published_at": "2027-01-01T19:08:35+00:00",
-  "notes": "墨栈 InkStack KOReader Nightly（0.1.6-nightly.20270102）\n\n本次更新内容：\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 新增在插件书架页顶部（标题栏与工具栏区域）下滑唤出 KOReader 菜单栏，并在左上角 `☰` 菜单底部增加「KOReader 菜单…」保底入口；已停留在墨栈页时点顶栏墨栈图标仅关闭菜单，不重复叠页；从该菜单打开书籍前自动收起墨栈页。\n- 修复点根页 `×` →「退出 KOReader」后偶发仍停留在插件页面未完全退出的问题：统一走 `prepareForExit()` 并置位退出守卫（拦截在途 `NetworkMgr:runWhenConnected`、`handleDocumentClosed`、`fm_restore_check`、`scheduleBackgroundProbe`、`…\n- 修复下载书籍与插件更新时点击「取消」响应迟缓或无反应的问题：新增有上限的 `kbdlg.drainInputForCancel()`（SDL 平台允许空轮询 20 次推进 Cocoa 事件循环）并先排空输入队列再刷新进度，`kbdownload.to_file` / `download_book` / `kbcloud.downloadBook` / `k…\n- 删除本地书籍保留 `.sdr` 阅读进度与书签，并新增云端文件更新检测（`kbfingerprint.lua`）：下载完成时记录服务端元数据快照（ETag / Content-Length / Last-Modified / updated）与本地 `partialMD5`…\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自下一稳定版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
-  "files_base": "files/0.1.6-nightly.20270102-526748",
+  "published_at": "2027-01-01T19:10:33+00:00",
+  "notes": "墨栈 InkStack KOReader Nightly（0.1.7-nightly.20270102）\n\n本次更新内容：\n- 新增跨平台 WebDAV 阅读统计同步 v1 与设备管理（多设备时长/打卡汇总与移除设备）。\n- 新增在插件书架页顶部（标题栏与工具栏区域）下滑唤出 KOReader 菜单栏，并在左上角 `☰` 菜单底部增加「KOReader 菜单…」保底入口；已停留在墨栈页时点顶栏墨栈图标仅关闭菜单，不重复叠页；从该菜单打开书籍前自动收起墨栈页。\n- 删除本地书籍保留 `.sdr` 阅读进度与书签，并新增云端文件更新检测（`kbfingerprint.lua`）：下载完成时记录服务端元数据快照（ETag / Content-Length / Last-Modified / updated）与本地 `partialMD5`…\n- 修复下载书籍与插件更新时点击「取消」响应迟缓或无反应的问题：新增有上限的 `kbdlg.drainInputForCancel()`（SDL 平台允许空轮询 20 次推进 Cocoa 事件循环）并先排空输入队列再刷新进度，`kbdownload.to_file` / `download_book` / `kbcloud.downloadBook` / `k…\n- 修复点根页 `×` →「退出 KOReader」后偶发仍停留在插件页面未完全退出的问题：统一走 `prepareForExit()` 并置位退出守卫（拦截在途 `NetworkMgr:runWhenConnected`、`handleDocumentClosed`、`fm_restore_check`、`scheduleBackgroundProbe`、`…\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 系列列表不再把 Kavita 估算页数当作副信息显示。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自本版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。\n\n尝鲜版自动构建，可能不稳定。切回稳定通道不会降级；自 v0.1.7 起的稳定版采用单调递增时间码，当稳定版版本号（version_code）高于当前 Nightly 时会在检查更新时提示升级（需确认后安装，不会自动安装）。想立即回到当前稳定版，可手动用稳定版 zip 覆盖插件目录，设置与阅读数据不受影响。",
+  "files_base": "files/0.1.7-nightly.20270102-526752",
   "total_size": 1022530,
   "files": [
     {
@@ -135,7 +135,7 @@
     {
       "path": "main.lua",
       "size": 110683,
-      "sha256": "b9078ac54b3651c313020861b110cd9fae1c6a51aba4b8fc6960d1593ed080a4"
+      "sha256": "a1fc7fd1ead2690e15b701e44748fb15682034bae88bacdab7661e0524e36cca"
     },
     {
       "path": "icons/cloud.svg",
@@ -155,5 +155,5 @@
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
   "zip_size": 264995,
-  "zip_sha256": "e7ea97765c30d656506c5c0e95a4f37b22a12fa6afc95ea6f26ae0c316cedd20"
+  "zip_sha256": "ead4366702996a56bd03baa29956a4dc5579f690689d763e3a370722f22c9441"
 }

@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "app": "KavitaBooks",
-  "name": "Kavita Books (KOReader)",
-  "version": "0.1.6",
-  "version_code": 9,
+  "name": "墨栈 InkStack",
+  "version": "0.1.7",
+  "version_code": 526751,
   "min_koreader": "v2020.01",
-  "published_at": "2026-12-24T20:37:10+08:00",
-  "notes": "启动直达墨栈：KOReader 启动后的首个文件管理器自动进入墨栈书架（设置 → 阅读与书架可关闭，默认开），首屏先显示「正在加载我的书架…」占位页，不再闪现 KOReader 文件管理器；仅当 SimpleUI 启动主页实际生效时才等待其主页入栈并弹出兼容提示（可一键关闭 SimpleUI 启动主页）；直接打开书籍或以目录参数启动时不抢层，根页 `×` 与返回键弹出「离开墨栈」选择框（返回 KOReader / 退出 KOReader / 取消）。 关书回书架：关闭书籍后按快照恢复回到原书架页面栈；断网或关闭 Wi-Fi 时不再弹「是否打开 Wi-Fi」，直接用本地缓存恢复，无法离线渲染的页面退回本机已下载书籍页，取消联网后仍可恢复。 多选勾选框修复：选中状态为实心黑圆 + 居中白勾，修复此前选中显示成白方块、看不到对勾的问题；未选仍为白底黑边空心圆。系列页多选精简：去掉「继续阅读」「下载全部未下载」大按钮，右上「多选」原位切换为「退出多选」，保留底部「完成」与返回键退出。 阅读性能两档：设置 → 阅读与书架新增「省内存 / 流畅」两档（墨水屏默认省内存，桌面默认流畅，切换立即生效）与只读设备内存信息行；网格/列表单元格按视口虚拟化挂载、封面按内存预算保留，大库网格内存峰值显著下降（无头基准约为基线的 17%–23%）。 界面与设置统一：首页/资料库/搜索/本机兜底/OPDS/WebDAV 工具栏统一遵循「工具栏显示搜索与过滤」开关（默认改为开启）；子页标题栏统一为左上 `☰` 功能菜单、右上返回；设置总览页返回时保持滚动位置。 系列与视图细节：系列页在进度百分比后显示「读到第 N 话 / 第 N 卷」；视图切换显示当前态；网格卡片阅读进度改为封面底部通栏进度条，封面下方直接显示书名。 版本：`version` 由 `0.1.5` 升为 `0.1.6`，`PLUGIN_VERSION_CODE` 由 8 递增为 9；清单 schema、路径白名单与更新机制均不变。 i18n 中英词条同步；README 中英文同步更新。",
-  "files_base": "files/0.1.6",
-  "total_size": 961068,
+  "published_at": "2027-01-02T03:10:07+08:00",
+  "notes": "- 新增跨平台 WebDAV 阅读统计同步 v1 与设备管理（多设备时长/打卡汇总与移除设备）。\n- 新增在插件书架页顶部（标题栏与工具栏区域）下滑唤出 KOReader 菜单栏，并在左上角 `☰` 菜单底部增加「KOReader 菜单…」保底入口；已停留在墨栈页时点顶栏墨栈图标仅关闭菜单，不重复叠页；从该菜单打开书籍前自动收起墨栈页。\n- 删除本地书籍保留 `.sdr` 阅读进度与书签，并新增云端文件更新检测（`kbfingerprint.lua`）：下载完成时记录服务端元数据快照（ETag / Content-Length / Last-Modified / updated）与本地 `partialMD5`…\n- 修复下载书籍与插件更新时点击「取消」响应迟缓或无反应的问题：新增有上限的 `kbdlg.drainInputForCancel()`（SDL 平台允许空轮询 20 次推进 Cocoa 事件循环）并先排空输入队列再刷新进度，`kbdownload.to_file` / `download_book` / `kbcloud.downloadBook` / `k…\n- 修复点根页 `×` →「退出 KOReader」后偶发仍停留在插件页面未完全退出的问题：统一走 `prepareForExit()` 并置位退出守卫（拦截在途 `NetworkMgr:runWhenConnected`、`handleDocumentClosed`、`fm_restore_check`、`scheduleBackgroundProbe`、`…\n- 修复高分辨率设备（如 1264×1680 的 Kindle Oasis / Kobo Libra）书架网格与列表页最底部出现一条横向黑线的问题：书架内容宽度改为至少扣掉纵向滚动条占用的 `3×scroll_bar_width`，消除 `px(9)` 取整后比该值小 1~2px 导致的横向溢出，不再误画横向滚动条。\n- 系列列表不再把 Kavita 估算页数当作副信息显示。\n- 工具栏「在线搜索 / 本地过滤」胶囊默认改为关闭（设置 → 阅读与书架 →「工具栏显示搜索与过滤」可手动开启；搜索入口仍在首页菜单与「过滤当前列表」）。\n- 更新说明可读性优化：应用内更新弹窗改为分行短要点，不再混入版本号递增、README 同步等内部记账条目。\n- 发布脚本统一稳定版与 Nightly 的 `version_code` 生成规则：自本版起稳定版也采用单调递增时间码，Nightly 用户可在新稳定版发布后直接提示升级回稳定版（仍需确认安装）。",
+  "files_base": "files/0.1.7",
+  "total_size": 1022513,
   "files": [
     {
       "path": "_meta.lua",
@@ -27,8 +27,8 @@
     },
     {
       "path": "kbcloud.lua",
-      "size": 14851,
-      "sha256": "d3e0d44c1b45f1055df78ebe08740044f0deec5e487c2c40cdae701af8ef7fa0"
+      "size": 14865,
+      "sha256": "c83fce94fe923cfbed721ee046f7a3c8e79521cf6458051fde459cfae3d8b852"
     },
     {
       "path": "kbcookie.lua",
@@ -42,13 +42,18 @@
     },
     {
       "path": "kbdlg.lua",
-      "size": 24634,
-      "sha256": "795c527f9d677b4d694f06bc4925428d9d76a86f8fa05aa69386b9a6e9cc7f43"
+      "size": 28657,
+      "sha256": "baf3b86628828001a51f846cf7624b6e32de0f7003082f0bfd8b48a8bb9893b4"
     },
     {
       "path": "kbdownload.lua",
-      "size": 24022,
-      "sha256": "8d1603b4de0c9ee58172923536c8bc4fbde9c5adc578fd4e81f99830cd44d367"
+      "size": 25421,
+      "sha256": "88be6205a1cea950874c8969393d1a1a2cd864f73cbb1edb84a86ffef99924ba"
+    },
+    {
+      "path": "kbfingerprint.lua",
+      "size": 7924,
+      "sha256": "7aa3f7a97583bdc0b4cd01a24a5c393ef47e9b350f161f9046acbb575b982b66"
     },
     {
       "path": "kbgopds.lua",
@@ -57,8 +62,8 @@
     },
     {
       "path": "kbgrid.lua",
-      "size": 133473,
-      "sha256": "416cbb11e0ca635fad7746b5c55e52eb22abc92dda9af76c2eb735d2132bf87e"
+      "size": 137422,
+      "sha256": "a96a44b2c5dde3be6b5fbecbe65af46ab1fa1f28fd241f512edb20bc1205c017"
     },
     {
       "path": "kbi18n.lua",
@@ -67,8 +72,8 @@
     },
     {
       "path": "kblocale.lua",
-      "size": 63607,
-      "sha256": "a00c411af34dd6936bb4c0e6d90733f10e0c81a5da4bb45d368670299b96c114"
+      "size": 65137,
+      "sha256": "204b9622a1caec236a38fa21c817d2fdafd4808bc1427c92d4b1db9282631562"
     },
     {
       "path": "kboffline.lua",
@@ -82,8 +87,8 @@
     },
     {
       "path": "kbpages.lua",
-      "size": 290261,
-      "sha256": "dab1167e21d3687074c4e1b437e5c9dd2af0ea665847d0c62f1eb9a2720172e6"
+      "size": 310403,
+      "sha256": "d1fe00e519805f94f71184ba2baa1d88cfc02caa462e1cfe67ee3c82597483bd"
     },
     {
       "path": "kbparser.lua",
@@ -92,23 +97,28 @@
     },
     {
       "path": "kbsettings.lua",
-      "size": 32152,
-      "sha256": "fbd161907dccdfff6167a45e7f2a4f8058915249f9eddbfb829001c60bf1e110"
+      "size": 32511,
+      "sha256": "5d83a9cf383da95b9bd53231a407e2706cfcecd896214468314ef1e74340b989"
     },
     {
       "path": "kbstats.lua",
-      "size": 9350,
-      "sha256": "417f8416a2369cbb84b84f0ce98aeff15d4ed388d5c4f441835d8204b4fcd093"
+      "size": 11509,
+      "sha256": "b6c78da941c69796515c4bf9e0a2c747997e07afe8ca4d6f203b99aa00cd1783"
+    },
+    {
+      "path": "kbstatssync.lua",
+      "size": 16723,
+      "sha256": "f38d5e8e12d7d4d2d0b028665fa1db33bb21bd73e825c2a36bfcce28ca94a253"
     },
     {
       "path": "kbupdate.lua",
-      "size": 23022,
-      "sha256": "7c005ff7813c3fc31b27638754cb00d159c5cccc5f64a915e46c50245dfebc82"
+      "size": 23502,
+      "sha256": "6a01077773736898de8742769a721523871c87ff044beab5f02607405f8dfb01"
     },
     {
       "path": "kbwebdav.lua",
-      "size": 28302,
-      "sha256": "21bbc2716ec5e9f5e95f9683201da0a7fcd9e0c9a082008d260db4f853c4b473"
+      "size": 29343,
+      "sha256": "0c1f006423f8ad66736c2142e1354473d82fd661595fae77862833da3e68d4aa"
     },
     {
       "path": "kbwebdavsync.lua",
@@ -122,8 +132,8 @@
     },
     {
       "path": "main.lua",
-      "size": 108964,
-      "sha256": "ccf0a48ba8a459d18e84e831eb688d1168d934bc218c5bccf79cd12a977812bd"
+      "size": 110666,
+      "sha256": "93d2bbb288180f1b20dcb06bf79781b96b0007e731a737afcf98dcc99dd36556"
     },
     {
       "path": "icons/cloud.svg",
@@ -142,6 +152,6 @@
     }
   ],
   "zip": "kavitabooks-koreader-plugin.zip",
-  "zip_size": 250046,
-  "zip_sha256": "0ba9643a2c0062a2214ee2d4beee5bf3315c82a850416195ebb569ed4f9b9b40"
+  "zip_size": 264976,
+  "zip_sha256": "1d51865390b3ad36ab0a267280809bcb172c0f7c81ff2a83c9a43dde6bfb14c8"
 }
