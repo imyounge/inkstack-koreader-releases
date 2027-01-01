@@ -777,11 +777,9 @@ function kbsettings.setStatsSyncMode(mode)
     get():flush()
 end
 
--- 工具栏是否显示「在线搜索 / 本地过滤」胶囊（默认开；所有书架页统一遵循此开关）
+-- 工具栏是否显示「在线搜索 / 本地过滤」胶囊（默认关；所有书架页统一遵循此开关）
 function kbsettings.getToolbarSearch()
-    local v = get():readSetting("toolbar_search")
-    if v == nil then return true end
-    return v == true
+    return get():readSetting("toolbar_search") == true
 end
 
 function kbsettings.setToolbarSearch(on)
